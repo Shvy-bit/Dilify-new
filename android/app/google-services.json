@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "647793141033",
+    "project_id": "dilify-7ad58",
+    "storage_bucket": "dilify-7ad58.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:647793141033:android:d94c33ff2a9287fad34338",
+        "android_client_info": {
+          "package_name": "com.example.dilify"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA4sgtvlL_BbhmpHnO8jgZH87ZccKmXHxo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
