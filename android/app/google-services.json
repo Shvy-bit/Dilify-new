@@ -12,7 +12,20 @@
           "package_name": "com.example.dilify"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "647793141033-s9hd3sil807u3gs9sss46oh19k8j6chd.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.dilify",
+            "certificate_hash": "70fb164cec4f47989bb5f439626e5c4a04df8160"
+          }
+        },
+        {
+          "client_id": "647793141033-6qd0shs9dsufdcdlrkuji0qn6bitmlke.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyA4sgtvlL_BbhmpHnO8jgZH87ZccKmXHxo"
@@ -20,7 +33,12 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "647793141033-6qd0shs9dsufdcdlrkuji0qn6bitmlke.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
         }
       }
     }
