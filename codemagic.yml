@@ -1,0 +1,31 @@
+workflows:
+  dilify-ios-ipa:
+    name: Dilify iOS IPA
+    max_build_duration: 60
+    instance_type: mac_mini_m2
+    environment:
+      groups:
+        - dilify_env
+      flutter: stable
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Instalar dependencias Flutter
+        script: flutter pub get
+      - name: Instalar CocoaPods
+        script: |
+          find . -name "Podfile" -execdir pod install \;
+      - name: Compilar iOS sin firma
+        script: |
+          flutter build ios --release --no-codesign \
+            --dart-define=GEMINI_API_KEY=$GEMINI_API_KEY \
+            --dart-define=GOOGLE_SERVER_CLIENT_ID=$GOOGLE_SERVER_CLIENT_ID \
+            --dart-define=GOOGLE_IOS_CLIENT_ID=$GOOGLE_IOS_CLIENT_ID
+      - name: Empaquetar dilify.ipa
+        script: |
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa
+          zip -r dilify.ipa Payload
+    artifacts:
+      - build/ios/ipa/dilify.ipa
