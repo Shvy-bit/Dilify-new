@@ -2,8 +2,21 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>NSCameraUsageDescription</key>
-    <string>Dilify necesita acceso a la cámara en vivo para reconocer dispositivos eléctricos, tareas y manos.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Dilify necesita acceso a la cámara en vivo para reconocer dispositivos eléctricos, tareas y manos.</string>
+	<key>GIDClientID</key>
+	<string>679569596133-3nsi6381oqi0752vduua6ar923fthc3j.apps.googleusercontent.com</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.679569596133-3nsi6381oqi0752vduua6ar923fthc3j</string>
+			</array>
+		</dict>
+	</array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
@@ -45,23 +58,6 @@
 					<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
 					<key>UISceneStoryboardFile</key>
 					<string>Main</string>
-					<key>NSCameraUsageDescription</key>
-<string>Dilify necesita acceso a la cámara para detectar los botones de tus dispositivos eléctricos.</string>
-
-<key>GIDClientID</key>
-<string>TU_IOS_CLIENT_ID.apps.googleusercontent.com</string>
-
-<key>CFBundleURLTypes</key>
-<array>
-  <dict>
-    <key>CFBundleTypeRole</key>
-    <string>Editor</string>
-    <key>CFBundleURLSchemes</key>
-    <array>
-      <string>com.googleusercontent.apps.TU_REVERSED_CLIENT_ID</string>
-    </array>
-  </dict>
-</array>
 				</dict>
 			</array>
 		</dict>
