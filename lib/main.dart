@@ -739,57 +739,84 @@ Reglas:
       ..connectionTimeout = const Duration(seconds: 15);
     try {
       final cached = _workingModel;
-      final models = <String>[
+      final models = <String>{
         if (cached != null) cached,
         kGeminiModel,
         ...kGeminiFallbackModels,
-      ];
-      final tried = <String>{};
+      }.toList();
+
       String? raw;
+      var sawOverload = false;
 
-      for (final model in models) {
-        if (!tried.add(model)) continue;
-
-        final uri = Uri.parse(
-          'https://generativelanguage.googleapis.com/v1beta/models/'
-          '$model:generateContent',
-        );
-        final request = await client.postUrl(uri);
-        request.headers.set('Content-Type', 'application/json');
-        request.headers.set('x-goog-api-key', kGeminiApiKey.trim());
-        request.add(utf8.encode(body));
-        final response = await request.close().timeout(
-          const Duration(seconds: 45),
-        );
-        final responseText = await response.transform(utf8.decoder).join();
-
-        if (response.statusCode == 404) continue;
-
-        switch (response.statusCode) {
-          case 200:
-            _workingModel = model;
-            raw = responseText;
-            break;
-          case 429:
-            throw const DeviceAnalysisException(
-              'Se alcanzó el límite gratuito de Gemini. Espera un minuto e '
-              'inténtalo de nuevo.',
-            );
-          case 401:
-          case 403:
-            throw const DeviceAnalysisException(
-              'La API key de Gemini no es válida o no tiene acceso.',
-            );
-          default:
-            throw DeviceAnalysisException(
-              'Gemini rechazó la solicitud (${response.statusCode}). '
-              'Revisa la API key y el modelo.',
-            );
+      // 500/502/503/504 son fallos TEMPORALES de los servidores de Google
+      // (modelo saturado), no un problema de tu clave. Se prueba el siguiente
+      // modelo y, si todos están saturados, se reintenta tras una pausa.
+      for (var attempt = 0; attempt < 3 && raw == null; attempt++) {
+        if (attempt > 0) {
+          await Future<void>.delayed(Duration(seconds: 2 * attempt));
         }
-        break;
+        sawOverload = false;
+
+        for (final model in models) {
+          final uri = Uri.parse(
+            'https://generativelanguage.googleapis.com/v1beta/models/'
+            '$model:generateContent',
+          );
+          final request = await client.postUrl(uri);
+          request.headers.set('Content-Type', 'application/json');
+          request.headers.set('x-goog-api-key', kGeminiApiKey.trim());
+          request.add(utf8.encode(body));
+          final response = await request.close().timeout(
+            const Duration(seconds: 30),
+          );
+          final responseText = await response.transform(utf8.decoder).join();
+          final code = response.statusCode;
+
+          // 404 = modelo retirado: se prueba el siguiente de la lista.
+          if (code == 404) continue;
+
+          // Saturación temporal: siguiente modelo / reintento.
+          if (code == 500 || code == 502 || code == 503 || code == 504) {
+            sawOverload = true;
+            continue;
+          }
+
+          switch (code) {
+            case 200:
+              _workingModel = model;
+              raw = responseText;
+              break;
+            case 429:
+              throw const DeviceAnalysisException(
+                'Se alcanzó el límite gratuito de Gemini. Espera un minuto e '
+                'inténtalo de nuevo.',
+              );
+            case 401:
+            case 403:
+              throw const DeviceAnalysisException(
+                'La API key de Gemini no es válida o no tiene acceso.',
+              );
+            default:
+              throw DeviceAnalysisException(
+                'Gemini rechazó la solicitud ($code). '
+                'Revisa la API key y el modelo.',
+              );
+          }
+          break;
+        }
+
+        // Si no hubo saturación, reintentar no sirve de nada.
+        if (!sawOverload) break;
       }
 
       if (raw == null) {
+        if (sawOverload) {
+          throw const DeviceAnalysisException(
+            'Los servidores de Gemini están saturados ahora mismo (error 503). '
+            'No es un problema de tu clave: espera unos segundos y pulsa '
+            '"Analizar" de nuevo.',
+          );
+        }
         throw const DeviceAnalysisException(
           'Ningún modelo de Gemini de la lista está disponible. Actualiza '
           'kGeminiModel con uno vigente de ai.google.dev/gemini-api/docs/models.',
