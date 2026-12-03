@@ -10,7 +10,6 @@ import 'package:hand_landmarker/hand_landmarker.dart' show HandLandmarkerPlugin;
 import '../models/dilify_models.dart';
 
 const String kGeminiApiKey = String.fromEnvironment('GEMINI_API_KEY');
-
 const String kOpenRouterApiKey = String.fromEnvironment('OPENROUTER_API_KEY');
 
 const int kHandRotationOverride = -1;
@@ -118,6 +117,7 @@ Reglas:
     }
     if (lines.isEmpty) return _prompt;
     return '${lines.join(' ')}\n\n$_prompt';
+  }
 
   Map<String, dynamic> _decodeRobustJson(String raw) {
     var text = raw
@@ -202,18 +202,19 @@ Reglas:
       );
     }
 
+    final prompt = _promptFor(localHint, localZone);
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
     try {
       String? jsonString;
 
       if (kOpenRouterApiKey.trim().isNotEmpty) {
-        jsonString = await _callOpenRouter(client, jpegBytes);
+        jsonString = await _callOpenRouter(client, imageBytes, mimeType, prompt);
       }
 
       if ((jsonString == null || jsonString.trim().isEmpty) &&
           kGeminiApiKey.trim().isNotEmpty) {
-        jsonString = await _callGemini(client, jpegBytes);
+        jsonString = await _callGemini(client, imageBytes, mimeType, prompt);
       }
 
       if (jsonString == null || jsonString.trim().isEmpty) {
@@ -241,9 +242,11 @@ Reglas:
 
   Future<String?> _callOpenRouter(
     HttpClient client,
-    Uint8List jpegBytes,
+    Uint8List imageBytes,
+    String mimeType,
+    String prompt,
   ) async {
-    final base64Img = base64Encode(jpegBytes);
+    final base64Img = base64Encode(imageBytes);
     final models = [
       'google/gemma-3-27b-it:free',
       'qwen/qwen2.5-vl-72b-instruct:free',
@@ -260,10 +263,10 @@ Reglas:
           {
             'role': 'user',
             'content': [
-              {'type': 'text', 'text': _prompt},
+              {'type': 'text', 'text': prompt},
               {
                 'type': 'image_url',
-                'image_url': {'url': 'data:image/jpeg;base64,$base64Img'},
+                'image_url': {'url': 'data:$mimeType;base64,$base64Img'},
               },
             ],
           },
@@ -304,12 +307,17 @@ Reglas:
     return null;
   }
 
-  Future<String?> _callGemini(HttpClient client, Uint8List jpegBytes) async {
+  Future<String?> _callGemini(
+    HttpClient client,
+    Uint8List imageBytes,
+    String mimeType,
+    String prompt,
+  ) async {
     final body = jsonEncode({
       'contents': [
         {
           'parts': [
-            {'text': _promptFor(localHint, localZone)},
+            {'text': prompt},
             {
               'inline_data': {
                 'mime_type': mimeType,
