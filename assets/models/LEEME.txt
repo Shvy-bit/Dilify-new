@@ -1,0 +1,21 @@
+MODELO LOCAL (funciona sin internet)
+====================================
+
+Coloca aquí el archivo:   efficientnet_lite0.tflite
+
+Es el clasificador EfficientNet-Lite0 (ImageNet, 1000 clases) de MediaPipe. Entre
+sus clases hay lavadora, lavavajillas, microondas, refrigerador, impresora,
+televisor, tostadora, aspiradora, ventilador, calefactor, laptop, cafetera, etc.
+
+Descarga (versión float32, unos 13 MB):
+  https://storage.googleapis.com/mediapipe-models/image_classifier/efficientnet_lite0/float32/1/efficientnet_lite0.tflite
+
+Si ese enlace cambia, entra a la página oficial "Image classification task guide"
+de MediaPipe (developers.google.com/edge/mediapipe/solutions/vision/image_classifier),
+sección Models, y descarga "EfficientNet-Lite0 (float 32)".
+
+Si el modelo float32 diera problemas con ML Kit, prueba la versión int8 (más ligera)
+y guárdala con el mismo nombre: efficientnet_lite0.tflite
+
+Mientras el archivo no exista, la app sigue funcionando: analiza la imagen
+completa con la IA en la nube, como antes.

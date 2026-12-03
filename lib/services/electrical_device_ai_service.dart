@@ -74,6 +74,7 @@ Analiza la foto y responde SOLO con un JSON válido (sin texto extra) con esta f
   "name": "nombre corto del dispositivo, por ejemplo Microondas Digital",
   "category": "Cocina" | "Limpieza" | "Tecnología" | "Hogar" | "Otro",
   "confidence": número entre 0 y 1,
+  "currentState": "estado actual visible: encendido o apagado, pantalla, luces, puerta abierta o cerrada, programa en curso",
   "bounds": {"left": 0-1, "top": 0-1, "width": 0-1, "height": 0-1},
   "tasks": [
     {
@@ -94,12 +95,44 @@ Reglas:
 - dx y dy son el centro del botón en coordenadas normalizadas: (0,0) es la esquina superior izquierda de la imagen y (1,1) la inferior derecha. Usa la imagen con la escena derecha (parte superior arriba).
 - No inventes botones que no se vean. Si no se ve el panel de control, devuelve tasks vacío.
 - stepInstructions: una instrucción corta por botón, en el mismo orden.
+- Adapta las tareas al ESTADO ACTUAL que ves: si está apagado, la primera tarea debe ser encenderlo; si la puerta está abierta, indícalo; no propongas pasos que ya estén hechos.
 - Responde en español.
 ''';
 
+  static String _promptFor(String? localHint, Rect? localZone) {
+    final hint = localHint?.trim() ?? '';
+    final lines = <String>[];
+    if (hint.isNotEmpty) {
+      lines.add(
+        'Un detector local ya identificó este aparato como: "$hint". '
+        'Úsalo solo como pista y corrígelo si la imagen muestra otra cosa.',
+      );
+    }
+    if (localZone != null) {
+      String f(double v) => v.toStringAsFixed(2);
+      lines.add(
+        'El aparato está aproximadamente en esta zona de la imagen (valores de '
+        '0 a 1): izquierda ${f(localZone.left)}, arriba ${f(localZone.top)}, '
+        'ancho ${f(localZone.width)}, alto ${f(localZone.height)}. Céntrate en '
+        'esa zona e ignora los demás objetos. Las coordenadas dx, dy y bounds '
+        'que devuelvas siguen siendo relativas a la imagen COMPLETA.',
+      );
+    } else if (hint.isNotEmpty) {
+      lines.add(
+        'La imagen puede ser un recorte centrado en el aparato, así que las '
+        'coordenadas dx, dy y bounds son relativas a ESTA imagen.',
+      );
+    }
+    if (lines.isEmpty) return _prompt;
+    return '${lines.join(' ')}\n\n$_prompt';
+  }
+
   Future<RecognizedElectricalDevice> analyzeDeviceImage(
-    Uint8List jpegBytes, {
+    Uint8List imageBytes, {
     required Offset Function(Offset) mapPoint,
+    String mimeType = 'image/jpeg',
+    String? localHint,
+    Rect? localZone,
   }) async {
     if (!hasApiKey) {
       throw const DeviceAnalysisException(
@@ -112,11 +145,11 @@ Reglas:
       'contents': [
         {
           'parts': [
-            {'text': _prompt},
+            {'text': _promptFor(localHint, localZone)},
             {
               'inline_data': {
-                'mime_type': 'image/jpeg',
-                'data': base64Encode(jpegBytes),
+                'mime_type': mimeType,
+                'data': base64Encode(imageBytes),
               },
             },
           ],
@@ -363,6 +396,7 @@ Reglas:
       confidence: confidence,
       normalizedBounds: bounds,
       suggestedTasks: tasks,
+      currentState: ((json['currentState'] as String?) ?? '').trim(),
     );
   }
 

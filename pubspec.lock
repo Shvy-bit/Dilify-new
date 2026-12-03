@@ -45,10 +45,10 @@ packages:
     dependency: transitive
     description:
       name: camera_android_camerax
-      sha256: "9b1376d5af58bd5384cff2dcd55615f6ff810750f629ee0c36f935aab494b6ee"
+      sha256: "5fc27a4825281bbd42120041900542bcb6c1c33a2668c22620c372c6a45713cb"
       url: "https://pub.dev"
     source: hosted
-    version: "0.7.6+3"
+    version: "0.7.6+4"
   camera_avfoundation:
     dependency: transitive
     description:
@@ -245,14 +245,6 @@ packages:
     description:
       name: google_mlkit_object_detection
       sha256: "25fb16223fab76c8aa04c1cad98e252ef0c79c59ad10e2bcdd603092fb58023e"
-      url: "https://pub.dev"
-    source: hosted
-    version: "1.0.3"
-  google_mlkit_pose_detection:
-    dependency: "direct main"
-    description:
-      name: google_mlkit_pose_detection
-      sha256: e795a6f82aed703e1e39778f082938963953a654a02dd4a3611ef8ef6514e4a8
       url: "https://pub.dev"
     source: hosted
     version: "1.0.3"

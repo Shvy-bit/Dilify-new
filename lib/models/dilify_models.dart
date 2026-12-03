@@ -141,6 +141,9 @@ class RecognizedElectricalDevice {
   final Rect normalizedBounds;
   final List<DeviceTaskOption> suggestedTasks;
 
+  /// Estado visible del aparato al escanearlo (encendido, puerta abierta...).
+  final String currentState;
+
   const RecognizedElectricalDevice({
     required this.id,
     required this.name,
@@ -148,6 +151,7 @@ class RecognizedElectricalDevice {
     required this.confidence,
     required this.normalizedBounds,
     required this.suggestedTasks,
+    this.currentState = '',
   });
 }
 
