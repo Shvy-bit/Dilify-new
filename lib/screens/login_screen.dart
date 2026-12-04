@@ -67,8 +67,8 @@ class _LoginScreenState extends State<LoginScreen> {
     Navigator.of(context).pushReplacement(
       PageRouteBuilder(
         transitionDuration: const Duration(milliseconds: 400),
-        pageBuilder: (_, __, ___) => const OnboardingScreen(),
-        transitionsBuilder: (_, animation, __, child) {
+        pageBuilder: (_, _, _) => const OnboardingScreen(),
+        transitionsBuilder: (_, animation, _, child) {
           return FadeTransition(opacity: animation, child: child);
         },
       ),
@@ -246,7 +246,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       const SizedBox(height: 14),
                       SwitchListTile.adaptive(
                         contentPadding: EdgeInsets.zero,
-                        activeColor: AppColors.electricBlue,
+                        activeThumbColor: AppColors.electricBlue,
                         value: _linkWithGoogle,
                         onChanged: (v) => setState(() => _linkWithGoogle = v),
                         title: const Text(

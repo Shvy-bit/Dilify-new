@@ -106,7 +106,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
 
     if (!_aiService.hasApiKey && widget.preselectedDevice == null) {
       _statusMessage =
-          'Falta la API key de Gemini (--dart-define=GEMINI_API_KEY=...).';
+          _aiService.missingKeyMessage;
     }
 
     if (widget.preselectedDevice != null && widget.directTask != null) {
@@ -517,7 +517,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     if (!_aiService.hasApiKey) {
       setState(() {
         _statusMessage =
-            'Falta la API key de Gemini (--dart-define=GEMINI_API_KEY=...).';
+            _aiService.missingKeyMessage;
       });
       return;
     }

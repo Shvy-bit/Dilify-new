@@ -76,7 +76,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       builder: (ctx) => AnimatedBuilder(
         animation: AppStateStore.instance,
-        builder: (_, __) {
+        builder: (_, _) {
           final orderedGuides = AppStateStore.instance.orderedOfflineGuides;
           return Padding(
             padding: const EdgeInsets.fromLTRB(24, 14, 24, 28),
@@ -192,7 +192,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: ListView.separated(
                       shrinkWrap: true,
                       itemCount: orderedGuides.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 8),
+                      separatorBuilder: (_, _) => const SizedBox(height: 8),
                       itemBuilder: (_, index) {
                         final guide = orderedGuides[index];
                         return ListTile(
@@ -321,10 +321,11 @@ class _HomeScreenState extends State<HomeScreen> {
                   backgroundColor: AppColors.danger,
                 ),
                 onPressed: () async {
+                  final rootNavigator = Navigator.of(context);
                   await AppStateStore.instance.signOut();
                   if (!ctx.mounted) return;
                   Navigator.pop(ctx);
-                  Navigator.of(context).pushAndRemoveUntil(
+                  rootNavigator.pushAndRemoveUntil(
                     MaterialPageRoute(builder: (_) => const LoginScreen()),
                     (_) => false,
                   );

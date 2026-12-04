@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show HttpClient, SocketException;
 import 'dart:typed_data' show Uint8List;
 
 import 'package:camera/camera.dart';
@@ -8,9 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:hand_landmarker/hand_landmarker.dart' show HandLandmarkerPlugin;
 
 import '../models/dilify_models.dart';
-
-const String kGeminiApiKey = String.fromEnvironment('GEMINI_API_KEY');
-const String kOpenRouterApiKey = String.fromEnvironment('OPENROUTER_API_KEY');
+import 'ai_provider.dart';
 
 const int kHandRotationOverride = -1;
 
@@ -30,8 +27,8 @@ class ElectricalDeviceAIService {
 
   void Function(List<Offset>? points)? onHandResult;
 
-  bool get hasApiKey =>
-      kOpenRouterApiKey.trim().isNotEmpty || kGeminiApiKey.trim().isNotEmpty;
+  bool get hasApiKey => AiGateway.isConfigured;
+  String get missingKeyMessage => AiGateway.missingKeyMessage;
   bool get handTrackingAvailable => _handPlugin != null;
 
   void initialize() {
@@ -196,180 +193,17 @@ Reglas:
     String? localHint,
     Rect? localZone,
   }) async {
-    if (!hasApiKey) {
-      throw const DeviceAnalysisException(
-        'Falta configurar OPENROUTER_API_KEY o GEMINI_API_KEY.',
-      );
-    }
-
-    final prompt = _promptFor(localHint, localZone);
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15);
     try {
-      String? jsonString;
-
-      if (kOpenRouterApiKey.trim().isNotEmpty) {
-        jsonString = await _callOpenRouter(client, imageBytes, mimeType, prompt);
-      }
-
-      if ((jsonString == null || jsonString.trim().isEmpty) &&
-          kGeminiApiKey.trim().isNotEmpty) {
-        jsonString = await _callGemini(client, imageBytes, mimeType, prompt);
-      }
-
-      if (jsonString == null || jsonString.trim().isEmpty) {
-        throw const DeviceAnalysisException(
-          'La IA devolvió una respuesta vacía. Inténtalo de nuevo.',
-        );
-      }
-
+      final jsonString = await AiGateway.generateFromImage(
+        prompt: _promptFor(localHint, localZone),
+        imageBytes: imageBytes,
+        mimeType: mimeType,
+      );
       final parsedMap = _decodeRobustJson(jsonString);
       return _parseDevice(parsedMap, mapPoint);
-    } on DeviceAnalysisException {
-      rethrow;
-    } on TimeoutException {
-      throw const DeviceAnalysisException(
-        'La IA tardó demasiado en responder. Inténtalo de nuevo.',
-      );
-    } on SocketException {
-      throw const DeviceAnalysisException(
-        'Sin conexión a internet para consultar la IA.',
-      );
-    } finally {
-      client.close();
+    } on AiProviderException catch (e) {
+      throw DeviceAnalysisException(e.message);
     }
-  }
-
-  Future<String?> _callOpenRouter(
-    HttpClient client,
-    Uint8List imageBytes,
-    String mimeType,
-    String prompt,
-  ) async {
-    final base64Img = base64Encode(imageBytes);
-    final models = [
-      'google/gemma-3-27b-it:free',
-      'qwen/qwen2.5-vl-72b-instruct:free',
-      'meta-llama/llama-3.2-11b-vision-instruct:free',
-      'openrouter/free',
-    ];
-
-    for (final model in models) {
-      final body = jsonEncode({
-        'model': model,
-        'temperature': 0.1,
-        'max_tokens': 4096,
-        'messages': [
-          {
-            'role': 'user',
-            'content': [
-              {'type': 'text', 'text': prompt},
-              {
-                'type': 'image_url',
-                'image_url': {'url': 'data:$mimeType;base64,$base64Img'},
-              },
-            ],
-          },
-        ],
-      });
-
-      final uri = Uri.parse('https://openrouter.ai/api/v1/chat/completions');
-      final request = await client.postUrl(uri);
-      request.headers.set('Content-Type', 'application/json');
-      request.headers
-          .set('Authorization', 'Bearer ${kOpenRouterApiKey.trim()}');
-      request.headers.set('HTTP-Referer', 'https://dilify.app');
-      request.headers.set('X-Title', 'Dilify');
-      request.add(utf8.encode(body));
-
-      final response =
-          await request.close().timeout(const Duration(seconds: 30));
-      final responseText = await response.transform(utf8.decoder).join();
-
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(responseText) as Map<String, dynamic>;
-        final choices = decoded['choices'] as List<dynamic>?;
-        if (choices != null && choices.isNotEmpty) {
-          final msg = (choices.first as Map<String, dynamic>)['message']
-              as Map<String, dynamic>?;
-          final content = msg?['content']?.toString();
-          if (content != null && content.contains('{')) {
-            return content;
-          }
-        }
-      }
-      if (response.statusCode == 401) {
-        throw const DeviceAnalysisException(
-          'La clave OPENROUTER_API_KEY no es válida.',
-        );
-      }
-    }
-    return null;
-  }
-
-  Future<String?> _callGemini(
-    HttpClient client,
-    Uint8List imageBytes,
-    String mimeType,
-    String prompt,
-  ) async {
-    final body = jsonEncode({
-      'contents': [
-        {
-          'parts': [
-            {'text': prompt},
-            {
-              'inline_data': {
-                'mime_type': mimeType,
-                'data': base64Encode(imageBytes),
-              },
-            },
-          ],
-        },
-      ],
-      'generationConfig': {
-        'temperature': 0.2,
-        'responseMimeType': 'application/json',
-      },
-    });
-
-    for (final model in ['gemini-2.5-flash', 'gemini-2.0-flash']) {
-      final uri = Uri.parse(
-        'https://generativelanguage.googleapis.com/v1beta/models/'
-        '$model:generateContent',
-      );
-      final request = await client.postUrl(uri);
-      request.headers.set('Content-Type', 'application/json');
-      request.headers.set('x-goog-api-key', kGeminiApiKey.trim());
-      request.add(utf8.encode(body));
-
-      final response =
-          await request.close().timeout(const Duration(seconds: 25));
-      final responseText = await response.transform(utf8.decoder).join();
-
-      if (response.statusCode == 200) {
-        final decoded = jsonDecode(responseText) as Map<String, dynamic>;
-        final candidates = decoded['candidates'] as List<dynamic>?;
-        if (candidates != null && candidates.isNotEmpty) {
-          final content = (candidates.first as Map<String, dynamic>)['content']
-              as Map<String, dynamic>?;
-          final parts = (content?['parts'] as List<dynamic>?) ?? const [];
-          return parts
-              .map((p) => (p as Map<String, dynamic>)['text']?.toString() ?? '')
-              .join();
-        }
-      }
-      if (response.statusCode == 404) continue;
-      if (response.statusCode == 429) {
-        throw const DeviceAnalysisException(
-          'Límite temporal de Gemini alcanzado. Espera 30 segundos e inténtalo de nuevo.',
-        );
-      }
-      throw DeviceAnalysisException(
-        'Gemini (${response.statusCode}): $responseText',
-      );
-    }
-    throw const DeviceAnalysisException('Modelos Gemini no disponibles (404).');
   }
 
   static double _unit(double v) => v < 0 ? 0.0 : (v > 1 ? 1.0 : v);
