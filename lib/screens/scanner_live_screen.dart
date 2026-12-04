@@ -1,11 +1,10 @@
 import 'dart:async';
 import 'dart:io' show File, Platform;
 import 'dart:math' as math;
-import 'dart:typed_data' show Uint8List;
 import 'dart:ui' as ui;
 
 import 'package:camera/camera.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../models/dilify_models.dart';

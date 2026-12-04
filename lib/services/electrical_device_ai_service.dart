@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data' show Uint8List;
 
 import 'package:camera/camera.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:hand_landmarker/hand_landmarker.dart' show HandLandmarkerPlugin;
 
 import '../models/dilify_models.dart';
