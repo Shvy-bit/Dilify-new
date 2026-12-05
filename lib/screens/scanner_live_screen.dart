@@ -11,6 +11,7 @@ import '../models/dilify_models.dart';
 import '../services/electrical_device_ai_service.dart';
 import '../services/local_device_detector.dart';
 import '../services/scene_motion_tracker.dart';
+import '../services/voice_guide_service.dart';
 import '../theme/app_colors.dart';
 import 'task_completed_screen.dart';
 
@@ -57,6 +58,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
   final SceneMotionTracker _motionTracker = SceneMotionTracker();
   final LocalDeviceDetector _localDetector = LocalDeviceDetector();
   final DeviceCandidateTracker _candidateTracker = DeviceCandidateTracker();
+  final VoiceGuideService _voice = VoiceGuideService();
 
   CameraController? _cameraController;
   bool _isCameraInitialized = false;
@@ -605,10 +607,27 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
       _resetHandTracking();
       _mode = _LiveMode.handTrackingActive;
     });
+    _speakCurrentStep();
     await _ensureStreamRunning();
   }
 
+  /// Lee en voz alta la instrucción del paso actual.
+  void _speakCurrentStep() {
+    final task = _selectedTask;
+    if (task == null || task.stepInstructions.isEmpty) return;
+    final i = _currentButtonIndex.clamp(0, task.stepInstructions.length - 1);
+    _voice.speak(task.stepInstructions[i]);
+  }
+
+  Future<void> _toggleVoice() async {
+    await _voice.setEnabled(!_voice.enabled);
+    if (!mounted) return;
+    setState(() {});
+    if (_voice.enabled) _speakCurrentStep();
+  }
+
   void _backToTaskList() {
+    _voice.stop();
     setState(() {
       _selectedTask = null;
       _currentButtonIndex = 0;
@@ -618,6 +637,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
   }
 
   Future<void> _resetToScanning() async {
+    _voice.stop();
     _motionTracker.clear();
     _candidateTracker.reset();
     _stableSince = null;
@@ -728,6 +748,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
         _previousDistanceToTarget = null;
         _proximityState = FingerProximityState.neutral;
       });
+      _speakCurrentStep();
     } else {
       _completeCurrentTask();
     }
@@ -739,6 +760,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     if (device == null || task == null || _taskCompleted) return;
 
     _taskCompleted = true;
+    _voice.stop();
     _completionTimer?.cancel();
     if (_cameraController != null) {
       _stopStreamSafely(_cameraController!);
@@ -967,6 +989,19 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
                     fontWeight: FontWeight.w700,
                   ),
                 ),
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: _voice.enabled ? 'Silenciar voz' : 'Activar voz',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: _toggleVoice,
+                  icon: Icon(
+                    _voice.enabled
+                        ? Icons.volume_up_rounded
+                        : Icons.volume_off_rounded,
+                    color: Colors.white,
+                    size: 20,
+                  ),
+                ),
               ],
             ),
             if (instruction != null) ...[
@@ -1016,6 +1051,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     _cameraController?.dispose();
     _localDetector.dispose();
     _aiService.dispose();
+    _voice.dispose();
     super.dispose();
   }
 

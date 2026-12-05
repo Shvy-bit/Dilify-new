@@ -5,6 +5,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../data/guide_repository.dart';
 import '../models/dilify_models.dart';
 import '../services/google_auth_service.dart';
 
@@ -13,7 +14,6 @@ class AppStateStore extends ChangeNotifier {
   static final AppStateStore instance = AppStateStore._();
 
   static const String _userKey = 'dilify_current_user_v1';
-  static const String _guidesPrefix = 'dilify_saved_offline_guides_v2_';
 
   SharedPreferences? _prefs;
   DilifyUserAccount? _currentUser;
@@ -30,8 +30,6 @@ class AppStateStore extends ChangeNotifier {
     }
     return _currentUser?.uid;
   }
-
-  String _storageKeyForUid(String uid) => '$_guidesPrefix$uid';
 
   List<SavedOfflineGuide> get orderedOfflineGuides {
     final copy = List<SavedOfflineGuide>.from(_savedGuides);
@@ -69,16 +67,7 @@ class AppStateStore extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final rawGuides = _prefs?.getString(_storageKeyForUid(uid));
-      if (rawGuides != null && rawGuides.isNotEmpty) {
-        final decoded = jsonDecode(rawGuides) as List<dynamic>;
-        _savedGuides = decoded
-            .map((e) => SavedOfflineGuide.fromJson(e as Map<String, dynamic>))
-            .where((g) => g.ownerUid.isEmpty || g.ownerUid == uid)
-            .toList();
-      } else {
-        _savedGuides = [];
-      }
+      _savedGuides = await GuideRepository.instance.loadForUser(uid);
     } catch (_) {
       _savedGuides = [];
     } finally {
@@ -198,7 +187,6 @@ class AppStateStore extends ChangeNotifier {
   Future<void> _persistGuides() async {
     final uid = _activeAccountUid;
     if (uid == null || uid.isEmpty) return;
-    final encoded = jsonEncode(_savedGuides.map((g) => g.toJson()).toList());
-    await _prefs?.setString(_storageKeyForUid(uid), encoded);
+    await GuideRepository.instance.replaceForUser(uid, _savedGuides);
   }
 }

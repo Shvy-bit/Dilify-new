@@ -19,6 +19,9 @@ dependencies:
   google_mlkit_object_detection: ^1.0.3
 
   material_ui: any
+  sqflite: ^2.4.6
+  firebase_ai: ^5.2.0
+  flutter_tts: ^4.2.5
 dev_dependencies:
   flutter_test:
     sdk: flutter

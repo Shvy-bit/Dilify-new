@@ -14,12 +14,16 @@
 //    3. Agrégala a la lista [AiGateway._providers] (el orden = prioridad).
 //
 //  Cómo cambiar solo el modelo: edita la lista `models` del proveedor.
+//  Orden actual: Firebase AI Logic → OpenRouter → Gemini (API key directa).
 // ============================================================================
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show HttpClient, SocketException;
 import 'dart:typed_data' show Uint8List;
+
+import 'package:firebase_ai/firebase_ai.dart' as fai;
+import 'package:firebase_core/firebase_core.dart';
 
 // ───────────────────────────── CLAVES ──────────────────────────────────────
 // Se pasan al compilar:  --dart-define=GEMINI_API_KEY=xxx
@@ -148,6 +152,62 @@ class OpenRouterProvider extends AiVisionProvider {
   }
 }
 
+// ───────────────────────────── FIREBASE AI LOGIC ───────────────────────────
+/// Gemini a través de Firebase AI Logic: NO usa API key dentro de la app
+/// (la clave queda protegida del lado de Firebase). Requiere:
+///   - Firebase inicializado (ya lo hace main.dart).
+///   - Firebase AI Logic habilitado en la consola de Firebase.
+class FirebaseAiProvider extends AiVisionProvider {
+  const FirebaseAiProvider();
+
+  static const List<String> models = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+
+  @override
+  String get name => 'Firebase AI Logic';
+
+  @override
+  String get keyName => 'Firebase';
+
+  @override
+  bool get isConfigured => Firebase.apps.isNotEmpty;
+
+  @override
+  Future<String?> generateFromImage(
+    HttpClient client, {
+    required String prompt,
+    required Uint8List imageBytes,
+    required String mimeType,
+  }) async {
+    for (final modelName in models) {
+      try {
+        final model = fai.FirebaseAI.googleAI().generativeModel(
+          model: modelName,
+          generationConfig: fai.GenerationConfig(
+            temperature: 0.2,
+            responseMimeType: 'application/json',
+          ),
+        );
+        final response = await model
+            .generateContent([
+              fai.Content.multi([
+                fai.TextPart(prompt),
+                fai.InlineDataPart(mimeType, imageBytes),
+              ]),
+            ])
+            .timeout(const Duration(seconds: 30));
+        final text = response.text;
+        if (text != null && text.trim().isNotEmpty) return text;
+      } on TimeoutException {
+        rethrow;
+      } catch (_) {
+        // Modelo no disponible o servicio sin habilitar: se prueba el
+        // siguiente modelo y, si no hay más, el siguiente proveedor.
+      }
+    }
+    return null;
+  }
+}
+
 // ───────────────────────────── GEMINI ──────────────────────────────────────
 class GeminiProvider extends AiVisionProvider {
   const GeminiProvider();
@@ -238,6 +298,7 @@ class AiGateway {
 
   /// Orden = prioridad. Agrega aquí cualquier proveedor nuevo.
   static const List<AiVisionProvider> _providers = [
+    FirebaseAiProvider(),
     OpenRouterProvider(),
     GeminiProvider(),
   ];
