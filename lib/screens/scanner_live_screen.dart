@@ -1268,7 +1268,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
                     ..._buildCandidateOverlays(viewSize),
                   ValueListenableBuilder<int>(
                     valueListenable: _overlayTick,
-                    builder: (context, _, __) {
+                    builder: (context, _, _) {
                       final liveBounds = device != null
                           ? _trackedDeviceBounds(device.normalizedBounds)
                           : null;
@@ -1344,7 +1344,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
                         if (_mode == _LiveMode.handTrackingActive)
                           ValueListenableBuilder<int>(
                             valueListenable: _overlayTick,
-                            builder: (context, _, __) {
+                            builder: (context, _, _) {
                               final color =
                                   _colorForProximity(_proximityState);
                               return Container(
