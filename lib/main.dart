@@ -29,7 +29,7 @@ class DilifyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Dilify',
+      title: 'Go-dili',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,

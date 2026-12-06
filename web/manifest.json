@@ -1,6 +1,6 @@
 {
-    "name": "dilify",
-    "short_name": "dilify",
+    "name": "Go-dili",
+    "short_name": "Go-dili",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

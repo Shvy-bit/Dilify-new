@@ -122,7 +122,7 @@ class OpenRouterProvider extends AiVisionProvider {
       request.headers
           .set('Authorization', 'Bearer ${kOpenRouterApiKey.trim()}');
       request.headers.set('HTTP-Referer', 'https://dilify.app');
-      request.headers.set('X-Title', 'Dilify');
+      request.headers.set('X-Title', 'Go-dili');
       request.add(utf8.encode(body));
 
       final response =

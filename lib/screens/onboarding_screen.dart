@@ -90,7 +90,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                       DilifyLogo(size: 36),
                       SizedBox(width: 10),
                       Text(
-                        'Dilify',
+                        'Go-dili',
                         style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w800,
@@ -114,7 +114,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               ),
               const SizedBox(height: 24),
               const Text(
-                'Bienvenido a Dilify',
+                'Bienvenido a Go-dili',
                 style: TextStyle(
                   fontSize: 28,
                   fontWeight: FontWeight.w800,

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSCameraUsageDescription</key>
-	<string>Dilify necesita acceso a la cámara en vivo para reconocer dispositivos eléctricos, tareas y manos.</string>
+	<string>Go-dili necesita acceso a la cámara en vivo para reconocer dispositivos eléctricos, tareas y manos.</string>
 	<key>GIDClientID</key>
 	<string>679569596133-3nsi6381oqi0752vduua6ar923fthc3j.apps.googleusercontent.com</string>
 	<key>CFBundleURLTypes</key>
@@ -22,7 +22,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Dilify</string>
+	<string>Go-dili</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

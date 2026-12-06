@@ -99,7 +99,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     DilifyLogo(size: 42),
                     SizedBox(width: 12),
                     Text(
-                      'Dilify',
+                      'Go-dili',
                       style: TextStyle(
                         fontSize: 22,
                         fontWeight: FontWeight.w800,
@@ -290,7 +290,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             ),
                           )
                         : const Text(
-                            'Ingresar a Dilify',
+                            'Ingresar a Go-dili',
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w700,

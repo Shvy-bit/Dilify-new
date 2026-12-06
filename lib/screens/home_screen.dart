@@ -260,7 +260,7 @@ class _HomeScreenState extends State<HomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              user?.displayName ?? 'Cuenta Dilify',
+              user?.displayName ?? 'Cuenta Go-dili',
               style: const TextStyle(
                 fontSize: 20,
                 fontWeight: FontWeight.w800,
@@ -460,7 +460,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           DilifyLogo(size: 38),
                           SizedBox(width: 10),
                           Text(
-                            'Dilify',
+                            'Go-dili',
                             style: TextStyle(
                               fontSize: 21,
                               fontWeight: FontWeight.w800,

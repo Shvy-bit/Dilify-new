@@ -1,4 +1,4 @@
-# dilify
+# Go-dili
 
 A new Flutter project.
 

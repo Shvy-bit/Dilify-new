@@ -95,7 +95,7 @@ class _SplashScreenState extends State<SplashScreen>
                     ),
                     const SizedBox(height: 26),
                     const Text(
-                      'Dilify',
+                      'Go-dili',
                       style: TextStyle(
                         fontSize: 36,
                         fontWeight: FontWeight.w800,
