@@ -7,23 +7,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:google_mlkit_object_detection/google_mlkit_object_detection.dart';
 
-/// Modelo local (sin internet). Descárgalo y colócalo en esta ruta; mira
-/// assets/models/LEEME.txt para el enlace y los pasos.
 const String kLocalModelAsset = 'assets/models/efficientnet_lite0.tflite';
-
-/// false (por defecto) = el modelo local solo dibuja y elige la caja; a la nube
-///   se envía la foto COMPLETA con la zona aproximada del aparato en el texto.
-/// true = además se recorta la foto a la caja y solo se envía el recorte.
 const bool kCropForCloud = false;
 
-// ---------------------------------------------------------------------------
-// Qué etiquetas del modelo cuentan como "dispositivo" y cómo se llaman en la app
-// ---------------------------------------------------------------------------
 class _DeviceKind {
-  final String key; // etiqueta en inglés tal como la devuelve el modelo
+  final String key;
   final String nameEs;
-  final String category; // Cocina | Limpieza | Tecnología | Hogar
-  final bool exact; // true = la etiqueta debe ser exactamente esa palabra
+  final String category;
+  final bool exact;
   final RegExp? pattern;
 
   _DeviceKind(this.key, this.nameEs, this.category, {this.exact = false})
@@ -72,7 +63,6 @@ final List<_DeviceKind> _kinds = [
 ];
 
 _DeviceKind? _matchKind(String labelText) {
-  // Algunas listas de ImageNet traen sinónimos separados por comas.
   for (final raw in labelText.toLowerCase().split(',')) {
     final part = raw.trim();
     if (part.isEmpty) continue;
@@ -83,11 +73,7 @@ _DeviceKind? _matchKind(String labelText) {
   return null;
 }
 
-// ---------------------------------------------------------------------------
-// Resultado de un fotograma
-// ---------------------------------------------------------------------------
 class LocalDeviceCandidate {
-  /// Caja normalizada (0..1) sobre la imagen de la cámara ya en vertical.
   final Rect box;
   final String nameEs;
   final String category;
@@ -103,16 +89,23 @@ class LocalDeviceCandidate {
   });
 }
 
-// ---------------------------------------------------------------------------
-// Detector local: localizador de ML Kit + clasificador ImageNet (EfficientNet)
-// ---------------------------------------------------------------------------
+class TrackedBoxUpdate {
+  /// Caja normalizada (0..1) en coordenadas verticales de cámara.
+  final Rect box;
+  final int? trackingId;
+
+  const TrackedBoxUpdate({
+    required this.box,
+    required this.trackingId,
+  });
+}
+
 class LocalDeviceDetector {
   ObjectDetector? _detector;
+  Uint8List? _nv21Buffer;
 
   bool get isReady => _detector != null;
 
-  /// Devuelve false si falta el modelo en assets o ML Kit no pudo cargarlo; la
-  /// pantalla entonces cae al análisis de imagen completa con la IA en la nube.
   Future<bool> initialize() async {
     try {
       final modelPath = await _copyAssetToFile(kLocalModelAsset);
@@ -155,8 +148,7 @@ class LocalDeviceDetector {
 
     final objects = await detector.processImage(input);
 
-    final rotated = !Platform.isIOS &&
-        (sensorOrientation % 180 == 90); // 90 o 270: ancho y alto se invierten
+    final rotated = !Platform.isIOS && (sensorOrientation % 180 == 90);
     final uprightW = (rotated ? image.height : image.width).toDouble();
     final uprightH = (rotated ? image.width : image.height).toDouble();
 
@@ -195,6 +187,69 @@ class LocalDeviceDetector {
     return found;
   }
 
+  /// Sigue el objeto ya identificado por ML Kit usando su [preferredTrackingId]
+  /// (o máxima solapación IoU con [lastKnownBox]) para mantener los botones
+  /// pegados al dispositivo sin depender de etiquetas en cada frame.
+  Future<TrackedBoxUpdate?> trackDeviceBox(
+    CameraImage image,
+    int sensorOrientation, {
+    int? preferredTrackingId,
+    required Rect lastKnownBox,
+  }) async {
+    final detector = _detector;
+    if (detector == null) return null;
+    final input = _toInputImage(image, sensorOrientation);
+    if (input == null) return null;
+
+    final objects = await detector.processImage(input);
+    if (objects.isEmpty) return null;
+
+    final rotated = !Platform.isIOS && (sensorOrientation % 180 == 90);
+    final uprightW = (rotated ? image.height : image.width).toDouble();
+    final uprightH = (rotated ? image.width : image.height).toDouble();
+
+    Rect? bestBox;
+    int? bestId;
+    var bestScore = 0.0;
+
+    for (final obj in objects) {
+      final b = obj.boundingBox;
+      final box = Rect.fromLTRB(
+        (b.left / uprightW).clamp(0.0, 1.0).toDouble(),
+        (b.top / uprightH).clamp(0.0, 1.0).toDouble(),
+        (b.right / uprightW).clamp(0.0, 1.0).toDouble(),
+        (b.bottom / uprightH).clamp(0.0, 1.0).toDouble(),
+      );
+      if (box.width < 0.05 || box.height < 0.05) continue;
+
+      final iou = _boxIou(box, lastKnownBox);
+      if (preferredTrackingId != null &&
+          obj.trackingId == preferredTrackingId &&
+          iou >= 0.12) {
+        return TrackedBoxUpdate(box: box, trackingId: obj.trackingId);
+      }
+
+      final hasDeviceLabel = obj.labels.any((l) => _matchKind(l.text) != null);
+      final score = iou + (hasDeviceLabel ? 0.12 : 0.0);
+      if (iou >= 0.28 && score > bestScore) {
+        bestScore = score;
+        bestBox = box;
+        bestId = obj.trackingId;
+      }
+    }
+
+    if (bestBox == null) return null;
+    return TrackedBoxUpdate(box: bestBox, trackingId: bestId);
+  }
+
+  static double _boxIou(Rect a, Rect b) {
+    final inter = a.intersect(b);
+    if (inter.width <= 0 || inter.height <= 0) return 0;
+    final interArea = inter.width * inter.height;
+    final union = a.width * a.height + b.width * b.height - interArea;
+    return union <= 0 ? 0 : interArea / math.max(union, 1e-9);
+  }
+
   InputImage? _toInputImage(CameraImage image, int sensorOrientation) {
     if (image.planes.isEmpty) return null;
 
@@ -227,8 +282,6 @@ class LocalDeviceDetector {
       );
     }
 
-    // Android: la cámara entrega YUV420 (lo que necesita hand_landmarker) y
-    // ML Kit pide NV21, así que se convierte aquí.
     if (image.planes.length < 3) return null;
     final nv21 = _yuv420ToNv21(image);
     return InputImage.fromBytes(
@@ -242,14 +295,19 @@ class LocalDeviceDetector {
     );
   }
 
-  static Uint8List _yuv420ToNv21(CameraImage image) {
+  Uint8List _yuv420ToNv21(CameraImage image) {
     final width = image.width;
     final height = image.height;
     final yPlane = image.planes[0];
     final uPlane = image.planes[1];
     final vPlane = image.planes[2];
 
-    final out = Uint8List(width * height + 2 * (width ~/ 2) * (height ~/ 2));
+    final needed = width * height + 2 * (width ~/ 2) * (height ~/ 2);
+    var out = _nv21Buffer;
+    if (out == null || out.length != needed) {
+      out = Uint8List(needed);
+      _nv21Buffer = out;
+    }
     var o = 0;
 
     final yBytes = yPlane.bytes;
@@ -268,9 +326,11 @@ class LocalDeviceDetector {
     final vBytes = vPlane.bytes;
     final uvStride = uPlane.bytesPerRow;
     final uvPixelStride = uPlane.bytesPerPixel ?? 1;
-    for (var r = 0; r < height ~/ 2; r++) {
+    final halfW = width ~/ 2;
+    final halfH = height ~/ 2;
+    for (var r = 0; r < halfH; r++) {
       final rowStart = r * uvStride;
-      for (var c = 0; c < width ~/ 2; c++) {
+      for (var c = 0; c < halfW; c++) {
         final i = rowStart + c * uvPixelStride;
         out[o++] = vBytes[i];
         out[o++] = uBytes[i];
@@ -284,17 +344,14 @@ class LocalDeviceDetector {
       await _detector?.close();
     } catch (_) {}
     _detector = null;
+    _nv21Buffer = null;
   }
 }
 
-// ---------------------------------------------------------------------------
-// Estabilización: suaviza las cajas, las mantiene unos instantes y deja un
-// margen para que el movimiento de la mano no haga parpadear el resaltado.
-// ---------------------------------------------------------------------------
 class TrackedDeviceCandidate {
   static const int stableHits = 4;
-  static const double displayMargin = 0.10; // resaltado
-  static const double cropMargin = 0.22; // recorte que se envía a la nube
+  static const double displayMargin = 0.10;
+  static const double cropMargin = 0.22;
 
   final int id;
   int? trackingId;
@@ -345,7 +402,6 @@ class DeviceCandidateTracker {
     final now = DateTime.now();
     final used = <TrackedDeviceCandidate>{};
 
-    // Quita cajas duplicadas del mismo aparato (se queda la más segura).
     final sorted = [...found]
       ..sort((a, b) => b.confidence.compareTo(a.confidence));
     final unique = <LocalDeviceCandidate>[];

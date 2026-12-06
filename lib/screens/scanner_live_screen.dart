@@ -24,8 +24,6 @@ enum _LiveMode {
 class _CloudImage {
   final Uint8List bytes;
   final String mimeType;
-
-  /// Región de la cámara (0..1, imagen en vertical) que cubre esta imagen.
   final Rect region;
 
   const _CloudImage(this.bytes, this.mimeType, this.region);
@@ -47,10 +45,11 @@ class ScannerLiveScreen extends StatefulWidget {
 
 class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     with WidgetsBindingObserver {
-  static const Duration _dwellDuration = Duration(milliseconds: 800);
+  static const Duration _dwellDuration = Duration(milliseconds: 750);
   static const Duration _autoScanDelay = Duration(milliseconds: 2200);
-  static const Duration _handFrameInterval = Duration(milliseconds: 66);
-  static const Duration _localDetectInterval = Duration(milliseconds: 140);
+  static const Duration _handFrameInterval = Duration(milliseconds: 110);
+  static const Duration _localDetectInterval = Duration(milliseconds: 180);
+  static const Duration _boxTrackInterval = Duration(milliseconds: 180);
   static const Duration _autoAnalyzeStableTime = Duration(milliseconds: 900);
   static const Duration _autoRetryCooldown = Duration(seconds: 10);
 
@@ -59,6 +58,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
   final LocalDeviceDetector _localDetector = LocalDeviceDetector();
   final DeviceCandidateTracker _candidateTracker = DeviceCandidateTracker();
   final VoiceGuideService _voice = VoiceGuideService();
+  final ValueNotifier<int> _overlayTick = ValueNotifier<int>(0);
 
   CameraController? _cameraController;
   bool _isCameraInitialized = false;
@@ -72,11 +72,13 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
 
   bool _isAnalyzing = false;
   bool _isProcessingHand = false;
+  bool _isTrackingBox = false;
   Timer? _autoScanTimer;
   DateTime _lastHandFrameAt = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastBoxTrackAt = DateTime.fromMillisecondsSinceEpoch(0);
   String? _statusMessage;
 
-  // Detección local (sin internet)
+  // Detección y seguimiento por ML Kit
   bool _localDetectorReady = false;
   bool _localDetectorChecked = false;
   bool _isDetectingLocal = false;
@@ -85,13 +87,19 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
   DateTime _autoBlockedUntil = DateTime.fromMillisecondsSinceEpoch(0);
   List<TrackedDeviceCandidate> _candidates = const [];
 
+  // Ancla de ML Kit para mover los botones pegados al aparato
+  int? _trackedObjectId;
+  Rect? _trackedUprightBox;
+  Rect? _anchorScreenBox;
+  Rect? _liveScreenBox;
+
   List<Offset>? _handPoints;
   bool _handVisible = false;
   DateTime _lastHandSeen = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _dwellStart;
   double _dwellProgress = 0;
   Offset? _fingerNormalizedPos;
-  double? _previousDistanceToTarget;
+  double? _previousDistancePx;
   FingerProximityState _proximityState = FingerProximityState.neutral;
   bool _taskCompleted = false;
 
@@ -103,11 +111,10 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     WidgetsBinding.instance.addObserver(this);
     _aiService.initialize();
     _aiService.onHandResult = _onHandResult;
-    if (widget.preselectedDevice == null) _initLocalDetector();
+    _initLocalDetector();
 
     if (!_aiService.hasApiKey && widget.preselectedDevice == null) {
-      _statusMessage =
-          _aiService.missingKeyMessage;
+      _statusMessage = _aiService.missingKeyMessage;
     }
 
     if (widget.preselectedDevice != null && widget.directTask != null) {
@@ -157,7 +164,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
 
       final controller = CameraController(
         backCam,
-        ResolutionPreset.high,
+        ResolutionPreset.medium,
         enableAudio: false,
         imageFormatGroup: Platform.isIOS
             ? ImageFormatGroup.bgra8888
@@ -294,6 +301,32 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     return Offset(ux.clamp(0.0, 1.0), uy.clamp(0.0, 1.0));
   }
 
+  Rect _uprightRectToScreen(Rect uprightRect) {
+    final tl = _cameraToScreen(uprightRect.topLeft);
+    final br = _cameraToScreen(uprightRect.bottomRight);
+    return Rect.fromLTRB(
+      math.min(tl.dx, br.dx),
+      math.min(tl.dy, br.dy),
+      math.max(tl.dx, br.dx),
+      math.max(tl.dy, br.dy),
+    );
+  }
+
+  Rect _screenRectToUpright(Rect screenRect) {
+    final tl = _screenToUpright(screenRect.topLeft);
+    final br = _screenToUpright(screenRect.bottomRight);
+    return Rect.fromLTRB(
+      math.min(tl.dx, br.dx),
+      math.min(tl.dy, br.dy),
+      math.max(tl.dx, br.dx),
+      math.max(tl.dy, br.dy),
+    );
+  }
+
+  void _notifyOverlay() {
+    if (mounted) _overlayTick.value++;
+  }
+
   Widget _buildCoverPreview() {
     final controller = _cameraController!;
     final preview = controller.value.previewSize;
@@ -319,12 +352,11 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     );
   }
 
-  Future<void> _onCameraFrame(CameraImage image) async {
+  void _onCameraFrame(CameraImage image) {
     if (!mounted || _taskCompleted) return;
 
     final camera = _cameraController?.description;
-    final sensor =
-        camera?.sensorOrientation ?? (Platform.isIOS ? 0 : 90);
+    final sensor = camera?.sensorOrientation ?? (Platform.isIOS ? 0 : 90);
     final isFront = camera?.lensDirection == CameraLensDirection.front;
 
     if (_mode == _LiveMode.detectingDevice) {
@@ -332,35 +364,86 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
       return;
     }
 
+    final now = DateTime.now();
+
     if (_mode == _LiveMode.taskOverlayReady ||
         _mode == _LiveMode.handTrackingActive) {
-      final moved = _motionTracker.processFrame(
-        image: image,
-        sensorOrientation: sensor,
-        isFrontCamera: isFront,
-        uprightToScreen: _cameraToScreen,
-        screenToUpright: _screenToUpright,
-      );
-      if (moved && mounted) {
-        setState(() {});
+      if (_localDetectorReady &&
+          _trackedUprightBox != null &&
+          _anchorScreenBox != null) {
+        _runMlKitBoxTracking(image, sensor, now);
+      } else if (now.difference(_lastBoxTrackAt) >= _boxTrackInterval) {
+        _lastBoxTrackAt = now;
+        final moved = _motionTracker.processFrame(
+          image: image,
+          sensorOrientation: sensor,
+          isFrontCamera: isFront,
+          uprightToScreen: _cameraToScreen,
+          screenToUpright: _screenToUpright,
+        );
+        if (moved) _notifyOverlay();
       }
     }
 
     if (_mode != _LiveMode.handTrackingActive || _selectedTask == null) return;
 
-    final now = DateTime.now();
+    if (_isProcessingHand &&
+        now.difference(_lastHandFrameAt) > const Duration(milliseconds: 400)) {
+      _isProcessingHand = false;
+    }
+
     if (!_isProcessingHand &&
         now.difference(_lastHandFrameAt) >= _handFrameInterval) {
       _lastHandFrameAt = now;
       _isProcessingHand = true;
       _aiService.processHandFrame(image, sensor);
-      _isProcessingHand = false;
     }
 
     if (_handVisible &&
-        now.difference(_lastHandSeen) > const Duration(milliseconds: 600)) {
+        now.difference(_lastHandSeen) > const Duration(milliseconds: 650)) {
       _onHandResult(null);
     }
+  }
+
+  void _runMlKitBoxTracking(CameraImage image, int sensor, DateTime now) {
+    if (_isTrackingBox || now.difference(_lastBoxTrackAt) < _boxTrackInterval) {
+      return;
+    }
+    final lastBox = _trackedUprightBox;
+    if (lastBox == null) return;
+
+    _lastBoxTrackAt = now;
+    _isTrackingBox = true;
+
+    _localDetector
+        .trackDeviceBox(
+      image,
+      sensor,
+      preferredTrackingId: _trackedObjectId,
+      lastKnownBox: lastBox,
+    )
+        .then((update) {
+      if (!mounted || update == null || _mode == _LiveMode.detectingDevice) {
+        return;
+      }
+      final rawScreen = _uprightRectToScreen(update.box);
+      final currentLive = _liveScreenBox ?? _anchorScreenBox;
+      if (currentLive != null) {
+        // Ignora saltos bruscos si la mano tapa el aparato por un instante.
+        if ((rawScreen.center - currentLive.center).distance > 0.24) return;
+        _liveScreenBox =
+            Rect.lerp(currentLive, rawScreen, 0.35) ?? rawScreen;
+      } else {
+        _liveScreenBox = rawScreen;
+      }
+      _trackedUprightBox = update.box;
+      if (update.trackingId != null) {
+        _trackedObjectId = update.trackingId;
+      }
+      _notifyOverlay();
+    }).catchError((Object _) {}).whenComplete(() {
+      _isTrackingBox = false;
+    });
   }
 
   Future<void> _initLocalDetector() async {
@@ -394,8 +477,6 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     });
   }
 
-  /// Lanza el análisis en la nube solo cuando hay UN dispositivo estable.
-  /// Con varios, el usuario toca el que quiere usar.
   void _maybeAutoAnalyze(List<TrackedDeviceCandidate> tracks) {
     final now = DateTime.now();
     final stable = tracks.where((t) => t.isStable).toList();
@@ -443,15 +524,12 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     return bytes;
   }
 
-  /// Recorta la foto a la caja resaltada (con margen) para que la IA de la
-  /// nube vea solo el dispositivo. Si algo no cuadra, envía la foto completa.
   Future<_CloudImage> _prepareCloudImage(
     Uint8List jpeg,
     TrackedDeviceCandidate? candidate,
   ) async {
     const full = Rect.fromLTWH(0, 0, 1, 1);
     final fallback = _CloudImage(jpeg, 'image/jpeg', full);
-    // Por defecto no se recorta: la caja local solo es un elemento visual.
     if (candidate == null || !kCropForCloud) return fallback;
 
     ui.Image? source;
@@ -464,8 +542,6 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
       final w = source.width.toDouble();
       final h = source.height.toDouble();
 
-      // Si la foto no tiene la misma orientación que la vista previa, la
-      // región no sería fiable: se envía completa.
       final view = _viewSize;
       final expectPortrait = view == null ? true : view.height >= view.width;
       if ((h >= w) != expectPortrait) return fallback;
@@ -517,8 +593,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     }
     if (!_aiService.hasApiKey) {
       setState(() {
-        _statusMessage =
-            _aiService.missingKeyMessage;
+        _statusMessage = _aiService.missingKeyMessage;
       });
       return;
     }
@@ -541,10 +616,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
         prepared.bytes,
         mimeType: prepared.mimeType,
         localHint: target?.nameEs,
-        // Foto completa: se le indica a la IA dónde está el aparato.
         localZone: sentWholePhoto ? target?.displayBox : null,
-        // Las coordenadas de la IA son relativas a la imagen enviada: se
-        // devuelven a la cámara completa y de ahí a la pantalla.
         mapPoint: (p) => _cameraToScreen(
           Offset(
             region.left + p.dx * region.width,
@@ -553,7 +625,24 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
         ),
       );
       if (!mounted) return;
-      _motionTracker.armAnchorCapture(device.normalizedBounds);
+
+      if (_localDetectorReady) {
+        final anchorUpright =
+            target?.box ?? _screenRectToUpright(device.normalizedBounds);
+        final anchorScreen = _uprightRectToScreen(anchorUpright);
+        _trackedObjectId = target?.trackingId;
+        _trackedUprightBox = anchorUpright;
+        _anchorScreenBox = anchorScreen;
+        _liveScreenBox = anchorScreen;
+        _motionTracker.clear();
+      } else {
+        _trackedObjectId = null;
+        _trackedUprightBox = null;
+        _anchorScreenBox = null;
+        _liveScreenBox = null;
+        _motionTracker.armAnchorCapture(device.normalizedBounds);
+      }
+
       _candidateTracker.reset();
       setState(() {
         _detectedDevice = device;
@@ -572,7 +661,6 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
       }
     } finally {
       _stableSince = null;
-      // Evita reintentos automáticos en bucle si el análisis falló.
       _autoBlockedUntil = DateTime.now().add(_autoRetryCooldown);
       if (mounted) {
         if (_mode == _LiveMode.detectingDevice) await _ensureStreamRunning();
@@ -585,12 +673,22 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     final device = _detectedDevice;
     if (device == null) return;
     HapticFeedback.selectionClick();
-    _motionTracker.armAnchorCapture(device.normalizedBounds);
-    setState(() {});
+    if (_localDetectorReady) {
+      final currentBox =
+          _liveScreenBox ?? _anchorScreenBox ?? device.normalizedBounds;
+      _anchorScreenBox = currentBox;
+      _liveScreenBox = currentBox;
+      _trackedUprightBox = _screenRectToUpright(currentBox);
+      _trackedObjectId = null;
+    } else {
+      _motionTracker.armAnchorCapture(device.normalizedBounds);
+    }
+    _notifyOverlay();
   }
 
   void _resetHandTracking() {
-    _previousDistanceToTarget = null;
+    _isProcessingHand = false;
+    _previousDistancePx = null;
     _proximityState = FingerProximityState.neutral;
     _dwellStart = null;
     _dwellProgress = 0;
@@ -611,7 +709,6 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     await _ensureStreamRunning();
   }
 
-  /// Lee en voz alta la instrucción del paso actual.
   void _speakCurrentStep() {
     final task = _selectedTask;
     if (task == null || task.stepInstructions.isEmpty) return;
@@ -640,6 +737,10 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     _voice.stop();
     _motionTracker.clear();
     _candidateTracker.reset();
+    _trackedObjectId = null;
+    _trackedUprightBox = null;
+    _anchorScreenBox = null;
+    _liveScreenBox = null;
     _stableSince = null;
     _autoBlockedUntil = DateTime.now().add(const Duration(seconds: 2));
     setState(() {
@@ -656,19 +757,19 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
   }
 
   void _onHandResult(List<Offset>? cameraPoints) {
+    _isProcessingHand = false;
     if (!mounted || _taskCompleted) return;
 
     if (cameraPoints == null) {
       final lost = DateTime.now().difference(_lastHandSeen) >
-          const Duration(milliseconds: 600);
+          const Duration(milliseconds: 650);
       if (lost && _handVisible) {
-        setState(() {
-          _handVisible = false;
-          _handPoints = null;
-          _dwellStart = null;
-          _dwellProgress = 0;
-          _proximityState = FingerProximityState.neutral;
-        });
+        _handVisible = false;
+        _handPoints = null;
+        _dwellStart = null;
+        _dwellProgress = 0;
+        _proximityState = FingerProximityState.neutral;
+        _notifyOverlay();
       }
       return;
     }
@@ -691,28 +792,60 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
   }
 
   Offset _trackedButtonCenter(DeviceButtonTarget btn) {
+    final anchor = _anchorScreenBox;
+    final live = _liveScreenBox;
+    if (anchor != null &&
+        live != null &&
+        anchor.width >= 0.04 &&
+        anchor.height >= 0.04) {
+      final relX = (btn.normalizedCenter.dx - anchor.center.dx) / anchor.width;
+      final relY =
+          (btn.normalizedCenter.dy - anchor.center.dy) / anchor.height;
+      final scaleX = (live.width / anchor.width).clamp(0.82, 1.22);
+      final scaleY = (live.height / anchor.height).clamp(0.82, 1.22);
+      return Offset(
+        (live.center.dx + relX * anchor.width * scaleX).clamp(0.03, 0.97),
+        (live.center.dy + relY * anchor.height * scaleY).clamp(0.06, 0.93),
+      );
+    }
     return _motionTracker.transformPoint(btn.normalizedCenter);
+  }
+
+  Rect _trackedDeviceBounds(Rect initialBounds) {
+    final anchor = _anchorScreenBox;
+    final live = _liveScreenBox;
+    if (anchor != null &&
+        live != null &&
+        anchor.width >= 0.04 &&
+        anchor.height >= 0.04) {
+      return live;
+    }
+    return _motionTracker.transformRect(initialBounds);
   }
 
   void _updateFingerProximity(Offset fingerPos) {
     final target = _currentTargetButton();
-    if (target == null || _taskCompleted) return;
+    final view = _viewSize;
+    if (target == null || _taskCompleted || view == null || view.isEmpty) return;
 
     final liveCenter = _trackedButtonCenter(target);
-    final dx = fingerPos.dx - liveCenter.dx;
-    final dy = fingerPos.dy - liveCenter.dy;
-    final distance = math.sqrt(dx * dx + dy * dy);
+    final dxPx = (fingerPos.dx - liveCenter.dx) * view.width;
+    final dyPx = (fingerPos.dy - liveCenter.dy) * view.height;
+    final distancePx = math.sqrt(dxPx * dxPx + dyPx * dyPx);
+
+    final wasNear = _proximityState == FingerProximityState.nearCorrect;
+    final thresholdPx = wasNear ? 64.0 : 48.0;
 
     FingerProximityState nextState;
-    if (distance <= 0.11) {
+    if (distancePx <= thresholdPx) {
       nextState = FingerProximityState.nearCorrect;
-    } else if (_previousDistanceToTarget != null &&
-        distance > _previousDistanceToTarget! + 0.015) {
+    } else if (_previousDistancePx != null &&
+        distancePx > _previousDistancePx! + 8.0) {
       nextState = FingerProximityState.movingAway;
     } else {
       nextState = FingerProximityState.neutral;
     }
-    _previousDistanceToTarget = distance;
+    _previousDistancePx = distancePx;
 
     var reached = false;
     if (nextState == FingerProximityState.nearCorrect) {
@@ -728,10 +861,9 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
       _dwellProgress = 0;
     }
 
-    setState(() {
-      _fingerNormalizedPos = fingerPos;
-      _proximityState = nextState;
-    });
+    _fingerNormalizedPos = fingerPos;
+    _proximityState = nextState;
+    _notifyOverlay();
 
     if (reached) _onTargetButtonReached();
   }
@@ -745,7 +877,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
       HapticFeedback.mediumImpact();
       setState(() {
         _currentButtonIndex++;
-        _previousDistanceToTarget = null;
+        _previousDistancePx = null;
         _proximityState = FingerProximityState.neutral;
       });
       _speakCurrentStep();
@@ -1052,6 +1184,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     _localDetector.dispose();
     _aiService.dispose();
     _voice.dispose();
+    _overlayTick.dispose();
     super.dispose();
   }
 
@@ -1059,9 +1192,6 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
   Widget build(BuildContext context) {
     final device = _detectedDevice;
     final task = _selectedTask;
-    final liveBounds = device != null
-        ? _motionTracker.transformRect(device.normalizedBounds)
-        : null;
 
     return Scaffold(
       backgroundColor: const Color(0xFF090D16),
@@ -1083,20 +1213,22 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
                   );
                   return;
                 }
-                if (_mode == _LiveMode.handTrackingActive &&
-                    !_aiService.handTrackingAvailable) {
+                if (_mode == _LiveMode.handTrackingActive) {
                   final norm = Offset(
                     (details.localPosition.dx / viewSize.width).clamp(0.0, 1.0),
                     (details.localPosition.dy / viewSize.height)
                         .clamp(0.0, 1.0),
                   );
-                  _updateFingerProximity(norm);
                   final target = _currentTargetButton();
                   if (target != null) {
                     final dist = (norm - _trackedButtonCenter(target)).distance;
-                    if (dist <= 0.14) {
+                    if (dist <= 0.12) {
                       _onTargetButtonReached();
+                      return;
                     }
+                  }
+                  if (!_aiService.handTrackingAvailable) {
+                    _updateFingerProximity(norm);
                   }
                 }
               },
@@ -1134,50 +1266,65 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
                   ),
                   if (_mode == _LiveMode.detectingDevice)
                     ..._buildCandidateOverlays(viewSize),
-                  if (device != null &&
-                      liveBounds != null &&
-                      _mode != _LiveMode.handTrackingActive)
-                    Positioned(
-                      left: liveBounds.left * viewSize.width,
-                      top: liveBounds.top * viewSize.height,
-                      width: liveBounds.width * viewSize.width,
-                      height: liveBounds.height * viewSize.height,
-                      child: IgnorePointer(
-                        child: Container(
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(22),
-                            border: Border.all(
-                              color: AppColors.electricBlue,
-                              width: 3.5,
-                            ),
-                            color:
-                                AppColors.electricBlue.withValues(alpha: 0.08),
-                          ),
-                          alignment: Alignment.topLeft,
-                          padding: const EdgeInsets.all(10),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppColors.electricBlue,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Text(
-                              '${device.name} • ${(device.confidence * 100).toInt()}%',
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w800,
+                  ValueListenableBuilder<int>(
+                    valueListenable: _overlayTick,
+                    builder: (context, _, __) {
+                      final liveBounds = device != null
+                          ? _trackedDeviceBounds(device.normalizedBounds)
+                          : null;
+                      return Stack(
+                        children: [
+                          if (device != null &&
+                              liveBounds != null &&
+                              _mode != _LiveMode.handTrackingActive)
+                            Positioned(
+                              left: liveBounds.left * viewSize.width,
+                              top: liveBounds.top * viewSize.height,
+                              width: liveBounds.width * viewSize.width,
+                              height: liveBounds.height * viewSize.height,
+                              child: IgnorePointer(
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(22),
+                                    border: Border.all(
+                                      color: AppColors.electricBlue,
+                                      width: 3.5,
+                                    ),
+                                    color: AppColors.electricBlue
+                                        .withValues(alpha: 0.08),
+                                  ),
+                                  alignment: Alignment.topLeft,
+                                  padding: const EdgeInsets.all(10),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.electricBlue,
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: Text(
+                                      '${device.name} • ${(device.confidence * 100).toInt()}%',
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (_mode == _LiveMode.handTrackingActive && task != null)
-                    ..._buildHandAndButtonsOverlays(viewSize, task),
+                          if (_mode == _LiveMode.handTrackingActive &&
+                              task != null) ...[
+                            ..._buildHandAndButtonsOverlays(viewSize, task),
+                            _buildHandPanel(task),
+                          ],
+                        ],
+                      );
+                    },
+                  ),
                   Positioned(
                     top: 12,
                     left: 16,
@@ -1195,43 +1342,50 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
                           icon: const Icon(Icons.arrow_back_rounded),
                         ),
                         if (_mode == _LiveMode.handTrackingActive)
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF1E293B)
-                                  .withValues(alpha: 0.92),
-                              borderRadius: BorderRadius.circular(16),
-                              border: Border.all(
-                                color: _colorForProximity(_proximityState),
-                                width: 1.8,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.pan_tool_alt_rounded,
-                                  color: _colorForProximity(_proximityState),
-                                  size: 18,
+                          ValueListenableBuilder<int>(
+                            valueListenable: _overlayTick,
+                            builder: (context, _, __) {
+                              final color =
+                                  _colorForProximity(_proximityState);
+                              return Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 8,
                                 ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  !_aiService.handTrackingAvailable
-                                      ? 'AR activo • Toca botón'
-                                      : (_handVisible
-                                          ? 'Mano detectada'
-                                          : 'Muestra tu mano'),
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w800,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF1E293B)
+                                      .withValues(alpha: 0.92),
+                                  borderRadius: BorderRadius.circular(16),
+                                  border: Border.all(
+                                    color: color,
+                                    width: 1.8,
                                   ),
                                 ),
-                              ],
-                            ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.pan_tool_alt_rounded,
+                                      color: color,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      !_aiService.handTrackingAvailable
+                                          ? 'AR activo • Toca botón'
+                                          : (_handVisible
+                                              ? 'Mano detectada'
+                                              : 'Muestra tu mano'),
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w800,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            },
                           )
                         else
                           Container(
@@ -1431,8 +1585,6 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
                         ),
                       ),
                     ),
-                  if (_mode == _LiveMode.handTrackingActive && task != null)
-                    _buildHandPanel(task),
                 ],
               ),
             );
@@ -1459,91 +1611,132 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
               )
             : null;
 
-    return [
+    final overlays = <Widget>[
       Positioned.fill(
         child: IgnorePointer(
           child: CustomPaint(
             painter: _HandSkeletonPainter(
               points: handPx,
               fingerTip: tapFinger,
-              accentColor: _colorForProximity(_proximityState),
+              accentColor: activeColor,
             ),
           ),
         ),
       ),
-      ...task.requiredButtons.asMap().entries.map((entry) {
-        final idx = entry.key;
-        final btn = entry.value;
-        final isTarget = activeButton?.id == btn.id;
-        final highlightColor = isTarget ? activeColor : AppColors.electricBlue;
-        final trackedCenter = _trackedButtonCenter(btn);
+    ];
 
-        final posX = (trackedCenter.dx * viewSize.width - 17.0)
-            .clamp(16.0, viewSize.width - 165.0);
-        final posY = (trackedCenter.dy * viewSize.height - 62.0)
-            .clamp(68.0, viewSize.height - 175.0);
+    for (final entry in task.requiredButtons.asMap().entries) {
+      final idx = entry.key;
+      final btn = entry.value;
+      final isTarget = activeButton?.id == btn.id;
+      final highlightColor = isTarget ? activeColor : AppColors.electricBlue;
+      final trackedCenter = _trackedButtonCenter(btn);
 
-        return Positioned(
-          left: posX,
-          top: posY,
+      final cx = (trackedCenter.dx * viewSize.width)
+          .clamp(20.0, viewSize.width - 20.0);
+      final cy = (trackedCenter.dy * viewSize.height)
+          .clamp(68.0, viewSize.height - 170.0);
+
+      final ringRadius = isTarget ? 19.0 : 15.0;
+
+      // Círculo centrado en el botón sin ser desplazado por su tarjeta
+      overlays.add(
+        Positioned(
+          left: cx - ringRadius,
+          top: cy - ringRadius,
           child: IgnorePointer(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: highlightColor,
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: [
-                      BoxShadow(
-                        color: highlightColor.withValues(alpha: 0.45),
-                        blurRadius: 12,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '${idx + 1}. ${btn.label}',
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      Text(
-                        btn.functionDescription,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
+            child: Container(
+              width: ringRadius * 2,
+              height: ringRadius * 2,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: highlightColor.withValues(alpha: isTarget ? 0.25 : 0.14),
+                border: Border.all(
+                  color: highlightColor,
+                  width: isTarget ? 3.2 : 2.2,
                 ),
-                const SizedBox(height: 6),
-                Container(
-                  width: 34,
-                  height: 34,
-                  decoration: BoxDecoration(
+              ),
+              child: Center(
+                child: Container(
+                  width: 5,
+                  height: 5,
+                  decoration: const BoxDecoration(
                     shape: BoxShape.circle,
-                    color: highlightColor.withValues(alpha: 0.22),
-                    border: Border.all(color: highlightColor, width: 3),
+                    color: Colors.white,
                   ),
                 ),
-              ],
+              ),
             ),
           ),
-        );
-      }),
-    ];
+        ),
+      );
+
+      const badgeMaxWidth = 175.0;
+      final placeLeft = cx > viewSize.width * 0.62;
+      final placeBelow = cy < 135.0;
+      final badgeLeft = placeLeft
+          ? (cx - badgeMaxWidth + 12.0)
+              .clamp(12.0, viewSize.width - badgeMaxWidth - 12.0)
+          : (cx - 16.0).clamp(12.0, viewSize.width - badgeMaxWidth - 12.0);
+      final badgeTop = placeBelow
+          ? (cy + ringRadius + 6.0).clamp(68.0, viewSize.height - 210.0)
+          : (cy - ringRadius - 50.0).clamp(68.0, viewSize.height - 210.0);
+
+      overlays.add(
+        Positioned(
+          left: badgeLeft,
+          top: badgeTop,
+          child: IgnorePointer(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: badgeMaxWidth),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: highlightColor.withValues(alpha: isTarget ? 0.96 : 0.82),
+                  borderRadius: BorderRadius.circular(11),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.35),
+                      blurRadius: 8,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '${idx + 1}. ${btn.label}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      btn.functionDescription,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return overlays;
   }
 }
 
