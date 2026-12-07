@@ -14,6 +14,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "647793141033-19d1iq5r4ufccsjfoq2akga98m2u547u.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.dilify",
+            "certificate_hash": "207af2f534f1b039ce7e2df1a5cc9cbf121e5080"
+          }
+        },
+        {
           "client_id": "647793141033-s9hd3sil807u3gs9sss46oh19k8j6chd.apps.googleusercontent.com",
           "client_type": 1,
           "android_info": {
