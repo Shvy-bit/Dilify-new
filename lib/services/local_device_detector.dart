@@ -102,6 +102,7 @@ class TrackedBoxUpdate {
 
 class LocalDeviceDetector {
   ObjectDetector? _detector;
+  ObjectDetector? _photoDetector;
   Uint8List? _nv21Buffer;
 
   bool get isReady => _detector != null;
@@ -118,6 +119,21 @@ class LocalDeviceDetector {
         maximumLabelsPerObject: 5,
       );
       _detector = ObjectDetector(options: options);
+      try {
+        // Mismo modelo, pero en modo imagen fija para analizar la foto.
+        _photoDetector = ObjectDetector(
+          options: LocalObjectDetectorOptions(
+            mode: DetectionMode.single,
+            modelPath: modelPath,
+            classifyObjects: true,
+            multipleObjects: true,
+            confidenceThreshold: 0.25,
+            maximumLabelsPerObject: 5,
+          ),
+        );
+      } catch (_) {
+        _photoDetector = null;
+      }
       return true;
     } catch (_) {
       _detector = null;
@@ -151,7 +167,31 @@ class LocalDeviceDetector {
     final rotated = !Platform.isIOS && (sensorOrientation % 180 == 90);
     final uprightW = (rotated ? image.height : image.width).toDouble();
     final uprightH = (rotated ? image.width : image.height).toDouble();
+    return _toCandidates(objects, uprightW, uprightH);
+  }
 
+  /// Analiza una foto ya tomada (ruta de archivo). [width] y [height] son las
+  /// medidas de la imagen derecha (con la orientación EXIF ya aplicada).
+  Future<List<LocalDeviceCandidate>> detectInPhoto(
+    String path, {
+    required double width,
+    required double height,
+  }) async {
+    final detector = _photoDetector;
+    if (detector == null || width <= 0 || height <= 0) return const [];
+    try {
+      final objects = await detector.processImage(InputImage.fromFilePath(path));
+      return _toCandidates(objects, width, height);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  List<LocalDeviceCandidate> _toCandidates(
+    List<DetectedObject> objects,
+    double uprightW,
+    double uprightH,
+  ) {
     final found = <LocalDeviceCandidate>[];
     for (final obj in objects) {
       _DeviceKind? bestKind;
@@ -344,6 +384,10 @@ class LocalDeviceDetector {
       await _detector?.close();
     } catch (_) {}
     _detector = null;
+    try {
+      await _photoDetector?.close();
+    } catch (_) {}
+    _photoDetector = null;
     _nv21Buffer = null;
   }
 }

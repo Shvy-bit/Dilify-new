@@ -21,14 +21,6 @@ enum _LiveMode {
   handTrackingActive,
 }
 
-class _CloudImage {
-  final Uint8List bytes;
-  final String mimeType;
-  final Rect region;
-
-  const _CloudImage(this.bytes, this.mimeType, this.region);
-}
-
 class ScannerLiveScreen extends StatefulWidget {
   final RecognizedElectricalDevice? preselectedDevice;
   final DeviceTaskOption? directTask;
@@ -46,17 +38,12 @@ class ScannerLiveScreen extends StatefulWidget {
 class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     with WidgetsBindingObserver {
   static const Duration _dwellDuration = Duration(milliseconds: 750);
-  static const Duration _autoScanDelay = Duration(milliseconds: 2200);
   static const Duration _handFrameInterval = Duration(milliseconds: 110);
-  static const Duration _localDetectInterval = Duration(milliseconds: 180);
   static const Duration _boxTrackInterval = Duration(milliseconds: 180);
-  static const Duration _autoAnalyzeStableTime = Duration(milliseconds: 900);
-  static const Duration _autoRetryCooldown = Duration(seconds: 10);
 
   final ElectricalDeviceAIService _aiService = ElectricalDeviceAIService();
   final SceneMotionTracker _motionTracker = SceneMotionTracker();
   final LocalDeviceDetector _localDetector = LocalDeviceDetector();
-  final DeviceCandidateTracker _candidateTracker = DeviceCandidateTracker();
   final VoiceGuideService _voice = VoiceGuideService();
   final ValueNotifier<int> _overlayTick = ValueNotifier<int>(0);
 
@@ -73,19 +60,25 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
   bool _isAnalyzing = false;
   bool _isProcessingHand = false;
   bool _isTrackingBox = false;
-  Timer? _autoScanTimer;
   DateTime _lastHandFrameAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime _lastBoxTrackAt = DateTime.fromMillisecondsSinceEpoch(0);
   String? _statusMessage;
 
-  // Detección y seguimiento por ML Kit
+  // Seguimiento por ML Kit (solo se usa en la fase en vivo)
   bool _localDetectorReady = false;
-  bool _localDetectorChecked = false;
-  bool _isDetectingLocal = false;
-  DateTime _lastLocalDetectAt = DateTime.fromMillisecondsSinceEpoch(0);
-  DateTime? _stableSince;
-  DateTime _autoBlockedUntil = DateTime.fromMillisecondsSinceEpoch(0);
-  List<TrackedDeviceCandidate> _candidates = const [];
+
+  // Foto congelada del escaneo inicial. Mientras no sea null se muestra
+  // encima de la cámara y la cámara en vivo no procesa fotogramas.
+  Uint8List? _stillPhoto;
+  bool _isSwitchingToLive = false;
+
+  // Al pasar de la foto al video hay que volver a ubicar el aparato en el
+  // primer video: la cámara ya no está exactamente donde estaba en la foto.
+  bool _needsLiveRealign = false;
+  bool _isRealigning = false;
+  int _realignAttempts = 0;
+  String? _photoLocalName;
+  DateTime _lastRealignAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   // Ancla de ML Kit para mover los botones pegados al aparato
   int? _trackedObjectId;
@@ -136,7 +129,6 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     final controller = _cameraController;
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
-      _autoScanTimer?.cancel();
       if (controller != null && controller.value.isInitialized) {
         _stopStreamSafely(controller).then((_) => controller.dispose());
         _cameraController = null;
@@ -189,11 +181,6 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
       });
 
       await _ensureStreamRunning();
-      if (_mode == _LiveMode.detectingDevice &&
-          _localDetectorChecked &&
-          !_localDetectorReady) {
-        _scheduleAutoScan();
-      }
     } catch (_) {
       _setCameraError();
     } finally {
@@ -209,21 +196,18 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     });
   }
 
-  void _scheduleAutoScan() {
-    _autoScanTimer?.cancel();
-    if (!_aiService.hasApiKey) return;
-    _autoScanTimer = Timer(_autoScanDelay, () {
-      if (mounted && _mode == _LiveMode.detectingDevice) {
-        _analyzeCurrentScene();
-      }
-    });
-  }
+  // La cámara solo transmite fotogramas en la fase en vivo: seguimiento de
+  // botones y de la mano. El escaneo inicial del aparato se hace con foto.
+  bool get _needsLiveStream =>
+      _mode == _LiveMode.handTrackingActive ||
+      (_mode == _LiveMode.taskOverlayReady && _stillPhoto == null);
 
   Future<void> _ensureStreamRunning() async {
     final controller = _cameraController;
     if (controller == null ||
         !controller.value.isInitialized ||
-        _taskCompleted) {
+        _taskCompleted ||
+        !_needsLiveStream) {
       return;
     }
     if (!controller.value.isStreamingImages) {
@@ -359,16 +343,16 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     final sensor = camera?.sensorOrientation ?? (Platform.isIOS ? 0 : 90);
     final isFront = camera?.lensDirection == CameraLensDirection.front;
 
-    if (_mode == _LiveMode.detectingDevice) {
-      _runLocalDetection(image, sensor);
-      return;
-    }
+    // Escaneo por foto: no se procesa vídeo hasta elegir una tarea.
+    if (_mode == _LiveMode.detectingDevice) return;
 
     final now = DateTime.now();
 
     if (_mode == _LiveMode.taskOverlayReady ||
         _mode == _LiveMode.handTrackingActive) {
-      if (_localDetectorReady &&
+      if (_needsLiveRealign && _localDetectorReady) {
+        _runLiveRealign(image, sensor, now);
+      } else if (_localDetectorReady &&
           _trackedUprightBox != null &&
           _anchorScreenBox != null) {
         _runMlKitBoxTracking(image, sensor, now);
@@ -403,6 +387,67 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
         now.difference(_lastHandSeen) > const Duration(milliseconds: 650)) {
       _onHandResult(null);
     }
+  }
+
+  static double _overlapRatio(Rect a, Rect b) {
+    final inter = a.intersect(b);
+    if (inter.width <= 0 || inter.height <= 0) return 0;
+    final interArea = inter.width * inter.height;
+    final minArea = math.min(a.width * a.height, b.width * b.height);
+    return minArea <= 0 ? 0 : interArea / minArea;
+  }
+
+  /// Busca el aparato en el primer video y recoloca la caja viva. Los botones
+  /// se calcularon sobre la foto; esto compensa que la cámara se movió.
+  void _runLiveRealign(CameraImage image, int sensor, DateTime now) {
+    if (_isRealigning || now.difference(_lastRealignAt) < _boxTrackInterval) {
+      return;
+    }
+    _lastRealignAt = now;
+    _isRealigning = true;
+    _realignAttempts++;
+    final photoBox = _trackedUprightBox;
+
+    _localDetector.detect(image, sensor).then((found) {
+      if (!mounted || !_needsLiveRealign) return;
+      LocalDeviceCandidate? best;
+      var bestScore = 0.0;
+      for (final c in found) {
+        final nameMatch = _photoLocalName != null && c.nameEs == _photoLocalName;
+        final overlap = photoBox == null ? 0.0 : _overlapRatio(c.box, photoBox);
+        if (!nameMatch && overlap < 0.15) continue;
+        final score = (nameMatch ? 1.0 : 0.0) + overlap + c.confidence * 0.1;
+        if (score > bestScore) {
+          bestScore = score;
+          best = c;
+        }
+      }
+      if (best != null) {
+        _liveScreenBox = _uprightRectToScreen(best.box);
+        _trackedUprightBox = best.box;
+        _trackedObjectId = best.trackingId;
+        _needsLiveRealign = false;
+        _notifyOverlay();
+      } else if (_realignAttempts >= 12) {
+        _fallbackToMotionTracking();
+      }
+    }).catchError((Object _) {}).whenComplete(() {
+      _isRealigning = false;
+    });
+  }
+
+  /// Si el modelo no reencuentra el aparato en vivo, los botones se siguen
+  /// con el rastreador de movimiento de la escena (anclado al video actual).
+  void _fallbackToMotionTracking() {
+    _needsLiveRealign = false;
+    final device = _detectedDevice;
+    if (device == null) return;
+    _trackedObjectId = null;
+    _trackedUprightBox = null;
+    _anchorScreenBox = null;
+    _liveScreenBox = null;
+    _motionTracker.armAnchorCapture(device.normalizedBounds);
+    _notifyOverlay();
   }
 
   void _runMlKitBoxTracking(CameraImage image, int sensor, DateTime now) {
@@ -449,141 +494,64 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
   Future<void> _initLocalDetector() async {
     final ok = await _localDetector.initialize();
     if (!mounted) return;
-    setState(() {
-      _localDetectorReady = ok;
-      _localDetectorChecked = true;
-    });
-    if (!ok && _mode == _LiveMode.detectingDevice && _isCameraInitialized) {
-      _scheduleAutoScan();
-    }
+    setState(() => _localDetectorReady = ok);
   }
 
-  void _runLocalDetection(CameraImage image, int sensor) {
-    if (!_localDetectorReady || _isDetectingLocal || _isAnalyzing) return;
-    final now = DateTime.now();
-    if (now.difference(_lastLocalDetectAt) < _localDetectInterval) return;
-    _lastLocalDetectAt = now;
-    _isDetectingLocal = true;
-
-    _localDetector.detect(image, sensor).then((found) {
-      if (!mounted || _mode != _LiveMode.detectingDevice || _isAnalyzing) {
-        return;
-      }
-      final tracks = _candidateTracker.update(found);
-      setState(() => _candidates = tracks);
-      _maybeAutoAnalyze(tracks);
-    }).catchError((Object _) {}).whenComplete(() {
-      _isDetectingLocal = false;
-    });
-  }
-
-  void _maybeAutoAnalyze(List<TrackedDeviceCandidate> tracks) {
-    final now = DateTime.now();
-    final stable = tracks.where((t) => t.isStable).toList();
-    if (stable.length != 1 ||
-        now.isBefore(_autoBlockedUntil) ||
-        !_aiService.hasApiKey) {
-      _stableSince = null;
-      return;
-    }
-    _stableSince ??= now;
-    if (now.difference(_stableSince!) >= _autoAnalyzeStableTime) {
-      _stableSince = null;
-      _analyzeCurrentScene(candidate: stable.first);
-    }
-  }
-
-  TrackedDeviceCandidate? _bestCandidate() {
-    if (_candidates.isEmpty) return null;
-    final sorted = [..._candidates]..sort((a, b) {
-        if (a.isStable != b.isStable) return a.isStable ? -1 : 1;
-        return b.score.compareTo(a.score);
-      });
-    return sorted.first;
-  }
-
-  bool _handleDetectTap(Offset screenNorm) {
-    for (final c in _candidates.reversed) {
-      final tl = _cameraToScreen(c.displayBox.topLeft);
-      final br = _cameraToScreen(c.displayBox.bottomRight);
-      if (Rect.fromPoints(tl, br).contains(screenNorm)) {
-        _analyzeCurrentScene(candidate: c);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  Future<Uint8List> _captureJpeg(CameraController controller) async {
+  Future<({Uint8List bytes, String path})> _capturePhoto(
+    CameraController controller,
+  ) async {
     await _stopStreamSafely(controller);
     final shot = await controller.takePicture();
     final bytes = await shot.readAsBytes();
-    try {
-      await File(shot.path).delete();
-    } catch (_) {}
-    return bytes;
+    return (bytes: bytes, path: shot.path);
   }
 
-  Future<_CloudImage> _prepareCloudImage(
-    Uint8List jpeg,
-    TrackedDeviceCandidate? candidate,
-  ) async {
-    const full = Rect.fromLTWH(0, 0, 1, 1);
-    final fallback = _CloudImage(jpeg, 'image/jpeg', full);
-    if (candidate == null || !kCropForCloud) return fallback;
-
-    ui.Image? source;
+  Future<Size?> _imageSize(Uint8List bytes) async {
     try {
-      final codec = await ui.instantiateImageCodec(jpeg);
+      final codec = await ui.instantiateImageCodec(bytes);
       final frame = await codec.getNextFrame();
-      source = frame.image;
+      final size = Size(
+        frame.image.width.toDouble(),
+        frame.image.height.toDouble(),
+      );
+      frame.image.dispose();
       codec.dispose();
-
-      final w = source.width.toDouble();
-      final h = source.height.toDouble();
-
-      final view = _viewSize;
-      final expectPortrait = view == null ? true : view.height >= view.width;
-      if ((h >= w) != expectPortrait) return fallback;
-
-      final region = candidate.cropBox;
-      if (region.width < 0.12 || region.height < 0.12) return fallback;
-
-      final srcRect = Rect.fromLTWH(
-        region.left * w,
-        region.top * h,
-        region.width * w,
-        region.height * h,
-      );
-      final scale =
-          math.min(1.0, 1024 / math.max(srcRect.width, srcRect.height));
-      final outW = math.max(1, (srcRect.width * scale).round());
-      final outH = math.max(1, (srcRect.height * scale).round());
-
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.drawImageRect(
-        source,
-        srcRect,
-        Rect.fromLTWH(0, 0, outW.toDouble(), outH.toDouble()),
-        Paint()..filterQuality = FilterQuality.medium,
-      );
-      final picture = recorder.endRecording();
-      final cropped = await picture.toImage(outW, outH);
-      final data = await cropped.toByteData(format: ui.ImageByteFormat.png);
-      cropped.dispose();
-      picture.dispose();
-      if (data == null) return fallback;
-
-      return _CloudImage(data.buffer.asUint8List(), 'image/png', region);
+      return size;
     } catch (_) {
-      return fallback;
-    } finally {
-      source?.dispose();
+      return null;
     }
   }
 
-  Future<void> _analyzeCurrentScene({TrackedDeviceCandidate? candidate}) async {
+  /// Modelo local sobre la foto: devuelve el mejor candidato (o null) para
+  /// darle a la IA el nombre y la zona aproximada del aparato.
+  Future<LocalDeviceCandidate?> _detectLocallyInPhoto(
+    Uint8List bytes,
+    String path,
+  ) async {
+    if (!_localDetector.isReady) return null;
+    final size = await _imageSize(bytes);
+    if (size == null) return null;
+    final found = await _localDetector.detectInPhoto(
+      path,
+      width: size.width,
+      height: size.height,
+    );
+    if (found.isEmpty) return null;
+    found.sort((a, b) => b.confidence.compareTo(a.confidence));
+    return found.first;
+  }
+
+  Future<void> _discardPhoto() async {
+    final controller = _cameraController;
+    if (mounted) setState(() => _stillPhoto = null);
+    if (controller != null && controller.value.isInitialized) {
+      try {
+        await controller.resumePreview();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _captureAndAnalyze() async {
     final controller = _cameraController;
     if (_isAnalyzing ||
         controller == null ||
@@ -592,50 +560,53 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
       return;
     }
     if (!_aiService.hasApiKey) {
-      setState(() {
-        _statusMessage = _aiService.missingKeyMessage;
-      });
+      setState(() => _statusMessage = _aiService.missingKeyMessage);
       return;
     }
 
-    final target = candidate ?? _bestCandidate();
-    _autoScanTimer?.cancel();
     setState(() {
       _isAnalyzing = true;
       _statusMessage = null;
     });
     HapticFeedback.selectionClick();
 
+    String? photoPath;
     try {
-      final photo = await _captureJpeg(controller);
-      final prepared = await _prepareCloudImage(photo, target);
-      final region = prepared.region;
-      final sentWholePhoto = region == const Rect.fromLTWH(0, 0, 1, 1);
+      final shot = await _capturePhoto(controller);
+      final photo = shot.bytes;
+      photoPath = shot.path;
+      if (!mounted) return;
+      // Congela la imagen en pantalla mientras la IA la analiza.
+      setState(() => _stillPhoto = photo);
+      try {
+        await controller.pausePreview();
+      } catch (_) {}
+
+      // El modelo local identifica el aparato en la foto y orienta a la IA.
+      final local = await _detectLocallyInPhoto(photo, photoPath);
 
       final device = await _aiService.analyzeDeviceImage(
-        prepared.bytes,
-        mimeType: prepared.mimeType,
-        localHint: target?.nameEs,
-        localZone: sentWholePhoto ? target?.displayBox : null,
-        mapPoint: (p) => _cameraToScreen(
-          Offset(
-            region.left + p.dx * region.width,
-            region.top + p.dy * region.height,
-          ),
-        ),
+        photo,
+        mapPoint: _cameraToScreen,
+        localHint: local?.nameEs,
+        localZone: local?.box,
       );
       if (!mounted) return;
 
       if (_localDetectorReady) {
         final anchorUpright =
-            target?.box ?? _screenRectToUpright(device.normalizedBounds);
+            local?.box ?? _screenRectToUpright(device.normalizedBounds);
         final anchorScreen = _uprightRectToScreen(anchorUpright);
-        _trackedObjectId = target?.trackingId;
+        _trackedObjectId = null;
         _trackedUprightBox = anchorUpright;
         _anchorScreenBox = anchorScreen;
         _liveScreenBox = anchorScreen;
         _motionTracker.clear();
+        _photoLocalName = local?.nameEs;
+        _realignAttempts = 0;
+        _needsLiveRealign = true;
       } else {
+        _needsLiveRealign = false;
         _trackedObjectId = null;
         _trackedUprightBox = null;
         _anchorScreenBox = null;
@@ -643,29 +614,28 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
         _motionTracker.armAnchorCapture(device.normalizedBounds);
       }
 
-      _candidateTracker.reset();
       setState(() {
         _detectedDevice = device;
-        _candidates = const [];
         _mode = _LiveMode.taskOverlayReady;
       });
-      await _ensureStreamRunning();
       HapticFeedback.mediumImpact();
     } on DeviceAnalysisException catch (e) {
+      await _discardPhoto();
       if (mounted) setState(() => _statusMessage = e.message);
     } catch (_) {
+      await _discardPhoto();
       if (mounted) {
         setState(() {
-          _statusMessage = 'No se pudo analizar la imagen. Inténtalo de nuevo.';
+          _statusMessage = 'No se pudo analizar la foto. Inténtalo de nuevo.';
         });
       }
     } finally {
-      _stableSince = null;
-      _autoBlockedUntil = DateTime.now().add(_autoRetryCooldown);
-      if (mounted) {
-        if (_mode == _LiveMode.detectingDevice) await _ensureStreamRunning();
-        if (mounted) setState(() => _isAnalyzing = false);
+      if (photoPath != null) {
+        try {
+          await File(photoPath).delete();
+        } catch (_) {}
       }
+      if (mounted) setState(() => _isAnalyzing = false);
     }
   }
 
@@ -673,6 +643,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
     final device = _detectedDevice;
     if (device == null) return;
     HapticFeedback.selectionClick();
+    _needsLiveRealign = false;
     if (_localDetectorReady) {
       final currentBox =
           _liveScreenBox ?? _anchorScreenBox ?? device.normalizedBounds;
@@ -698,6 +669,8 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
   }
 
   Future<void> _selectTask(DeviceTaskOption task) async {
+    if (_isSwitchingToLive) return;
+    _isSwitchingToLive = true;
     HapticFeedback.selectionClick();
     setState(() {
       _selectedTask = task;
@@ -706,7 +679,27 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
       _mode = _LiveMode.handTrackingActive;
     });
     _speakCurrentStep();
+
+    // Al elegir la tarea se reactiva la cámara en vivo.
+    if (_stillPhoto != null) {
+      try {
+        await _cameraController?.resumePreview();
+      } catch (_) {}
+    }
     await _ensureStreamRunning();
+    final controller = _cameraController;
+    if (controller != null &&
+        controller.value.isInitialized &&
+        !controller.value.isStreamingImages) {
+      // Tras pausar/reanudar la vista previa, algunos equipos tardan en
+      // aceptar el flujo de video: se reintenta una vez.
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      await _ensureStreamRunning();
+    }
+    if (mounted && _stillPhoto != null) {
+      setState(() => _stillPhoto = null);
+    }
+    _isSwitchingToLive = false;
   }
 
   void _speakCurrentStep() {
@@ -735,25 +728,23 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
 
   Future<void> _resetToScanning() async {
     _voice.stop();
+    _needsLiveRealign = false;
     _motionTracker.clear();
-    _candidateTracker.reset();
     _trackedObjectId = null;
     _trackedUprightBox = null;
     _anchorScreenBox = null;
     _liveScreenBox = null;
-    _stableSince = null;
-    _autoBlockedUntil = DateTime.now().add(const Duration(seconds: 2));
     setState(() {
       _detectedDevice = null;
       _selectedTask = null;
       _currentButtonIndex = 0;
       _statusMessage = null;
-      _candidates = const [];
       _resetHandTracking();
       _mode = _LiveMode.detectingDevice;
     });
-    await _ensureStreamRunning();
-    if (_localDetectorChecked && !_localDetectorReady) _scheduleAutoScan();
+    final controller = _cameraController;
+    if (controller != null) await _stopStreamSafely(controller);
+    await _discardPhoto();
   }
 
   void _onHandResult(List<Offset>? cameraPoints) {
@@ -940,71 +931,9 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
   }
 
   String _detectMessage() {
-    if (_isAnalyzing) return 'Analizando el dispositivo con IA…';
+    if (_isAnalyzing) return 'Analizando la foto con IA…';
     if (_statusMessage != null) return _statusMessage!;
-    if (_localDetectorChecked && !_localDetectorReady) {
-      return 'Modelo local no disponible: se analizará la imagen completa '
-          'con la IA en la nube.';
-    }
-    final stable = _candidates.where((t) => t.isStable).toList();
-    if (stable.length > 1) {
-      return 'Varios dispositivos detectados: toca el que quieres usar.';
-    }
-    if (stable.length == 1) {
-      return 'Detectado: ${stable.first.nameEs}. Mantenlo quieto para analizar…';
-    }
-    if (_candidates.isNotEmpty) return 'Reconociendo el dispositivo…';
-    return 'Apunta la cámara a un aparato y mantenlo quieto.';
-  }
-
-  List<Widget> _buildCandidateOverlays(Size view) {
-    final widgets = <Widget>[];
-    for (final c in _candidates) {
-      final tl = _cameraToScreen(c.displayBox.topLeft);
-      final br = _cameraToScreen(c.displayBox.bottomRight);
-      final rect = Rect.fromLTRB(
-        tl.dx * view.width,
-        tl.dy * view.height,
-        br.dx * view.width,
-        br.dy * view.height,
-      );
-      if (rect.width < 24 || rect.height < 24) continue;
-
-      final color = c.isStable ? AppColors.cyanAccent : Colors.white70;
-      widgets.add(
-        Positioned.fromRect(
-          rect: rect,
-          child: IgnorePointer(
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(18),
-                border: Border.all(color: color, width: c.isStable ? 3 : 1.5),
-                color: color.withValues(alpha: c.isStable ? 0.10 : 0.04),
-              ),
-              alignment: Alignment.topLeft,
-              padding: const EdgeInsets.all(8),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.65),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Text(
-                  '${c.nameEs} • ${(c.confidence * 100).round()}%',
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-    return widgets;
+    return 'Encuadra el aparato completo y toma una foto.';
   }
 
   Widget _buildDetectPanel() {
@@ -1040,7 +969,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
               Icon(
                 isError
                     ? Icons.info_outline_rounded
-                    : Icons.center_focus_strong_rounded,
+                    : Icons.photo_camera_rounded,
                 color: isError ? AppColors.danger : AppColors.cyanAccent,
                 size: 20,
               ),
@@ -1056,18 +985,19 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
               ),
             ),
             const SizedBox(width: 10),
-            FilledButton(
+            FilledButton.icon(
               onPressed: (_isAnalyzing || !_isCameraInitialized)
                   ? null
-                  : _analyzeCurrentScene,
+                  : _captureAndAnalyze,
               style: FilledButton.styleFrom(
                 backgroundColor: AppColors.electricBlue,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
                 ),
               ),
-              child: const Text(
-                'Analizar',
+              icon: const Icon(Icons.camera_alt_rounded, size: 18),
+              label: const Text(
+                'Tomar foto',
                 style: TextStyle(fontWeight: FontWeight.w700),
               ),
             ),
@@ -1178,7 +1108,6 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _autoScanTimer?.cancel();
     _completionTimer?.cancel();
     _cameraController?.dispose();
     _localDetector.dispose();
@@ -1202,17 +1131,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
             _viewSize = viewSize;
             return GestureDetector(
               onTapDown: (details) {
-                if (_mode == _LiveMode.detectingDevice) {
-                  _handleDetectTap(
-                    Offset(
-                      (details.localPosition.dx / viewSize.width)
-                          .clamp(0.0, 1.0),
-                      (details.localPosition.dy / viewSize.height)
-                          .clamp(0.0, 1.0),
-                    ),
-                  );
-                  return;
-                }
+                if (_mode == _LiveMode.detectingDevice) return;
                 if (_mode == _LiveMode.handTrackingActive) {
                   final norm = Offset(
                     (details.localPosition.dx / viewSize.width).clamp(0.0, 1.0),
@@ -1264,8 +1183,14 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
                             ),
                           ),
                   ),
-                  if (_mode == _LiveMode.detectingDevice)
-                    ..._buildCandidateOverlays(viewSize),
+                  if (_stillPhoto != null)
+                    Positioned.fill(
+                      child: Image.memory(
+                        _stillPhoto!,
+                        fit: BoxFit.cover,
+                        gaplessPlayback: true,
+                      ),
+                    ),
                   ValueListenableBuilder<int>(
                     valueListenable: _overlayTick,
                     builder: (context, _, _) {
@@ -1400,15 +1325,17 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Icon(
-                                  Icons.videocam_rounded,
+                                Icon(
+                                  device == null
+                                      ? Icons.photo_camera_rounded
+                                      : Icons.videocam_rounded,
                                   color: AppColors.cyanAccent,
                                   size: 16,
                                 ),
                                 const SizedBox(width: 6),
                                 Text(
                                   device == null
-                                      ? 'IA EN VIVO'
+                                      ? 'ESCANEO POR FOTO'
                                       : device.name.toUpperCase(),
                                   style: const TextStyle(
                                     color: Colors.white,
@@ -1497,7 +1424,7 @@ class _ScannerLiveScreenState extends State<ScannerLiveScreen>
                             ),
                             const SizedBox(height: 4),
                             const Text(
-                              'Selecciona una tarea para activar guía de botones y mano:',
+                              'Selecciona una tarea para activar la cámara en vivo con la guía de botones y mano:',
                               style: TextStyle(
                                 fontSize: 12.5,
                                 color: AppColors.textSecondary,
